@@ -3676,6 +3676,75 @@ body.marquee-selecting,body.marquee-selecting * {
 .expectation-tip:has(>.class-tip) {
   padding: 10px 12px;
 }
+.expectation-tip:has(>.cumulative-tip) {
+  width: min(304px, calc(100vw - 24px));
+  padding: 12px 14px;
+}
+.cumulative-tip {
+  display: grid;
+  gap: 10px;
+}
+.cumulative-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.cumulative-titles {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cumulative-titles strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.cumulative-titles span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.cumulative-total {
+  flex: none;
+  color: var(--gold);
+  font: 400 22px/24px var(--font-number);
+}
+.cumulative-tip .mini-stats {
+  gap: 3px 6px;
+}
+.cumulative-tip .mini-stat {
+  gap: 6px;
+  padding: 3px 7px;
+}
+.cumulative-tip .mini-stat b {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+.cumulative-tip .mini-stat.current-gain {
+  background: #d8c39424;
+  box-shadow: inset 0 0 0 1px #d8c39445;
+}
+.cumulative-delta {
+  color: var(--gold);
+  font: 400 11px/14px var(--font-number);
+}
+.record-chip [data-cumulative-level] {
+  cursor: pointer;
+  border-radius: 3px;
+  text-decoration: underline dotted transparent;
+  text-underline-offset: 3px;
+  transition: color .14s ease, text-decoration-color .14s ease;
+}
+@media(hover:hover) and (pointer:fine) {
+  .record-chip [data-cumulative-level]:hover {
+    color: var(--gold);
+    text-decoration-color: currentColor;
+  }
+}
 /* The preview's edit action sits at the end of the first range heading, adding no height. */
 .expectation-tip .expectation-range:first-child h3:has(>.tip-edit) {
   display: flex;

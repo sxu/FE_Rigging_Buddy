@@ -28,8 +28,11 @@ function mobileCardSide(profession, ride, happy, id, index, queue, better) {
     : '<span class="m-side-cell m-side-ride" data-m-side="none" aria-hidden="true"></span>';
   return `<span class="m-card-side">${rating}${klass}${mount}</span>`;
 }
+function cardLevelMarkup(level) {
+  return `<b class="card-level" data-cumulative-level role="button" tabindex="0" aria-label="${level}，查看累计成长">${level}</b>`;
+}
 function mobileCardHead(level, profession) {
-  return `<div><b>${level}</b><span class="m-card-class game-text">${profession || '暂无兵种'}</span></div>`;
+  return `<div>${cardLevelMarkup(level)}<span class="m-card-class game-text">${profession || '暂无兵种'}</span></div>`;
 }
 // On wide screens a card's rating flips in place, like the class field beside it. Called only for desktop
 // cards (outside the shell), so wideRecordRow always matches here.
@@ -133,6 +136,10 @@ document.addEventListener('keydown', e => {
   }
   if (e.target.matches?.('[data-card-rating]') && ['Enter', ' '].includes(e.key)) {
     e.preventDefault(); e.stopImmediatePropagation(); toggleCardRating(e.target);
+    return;
+  }
+  if (e.target.matches?.('[data-cumulative-level]') && ['Enter', ' '].includes(e.key)) {
+    e.preventDefault(); e.stopImmediatePropagation(); toggleCumulativeTip(e.target);
   }
 }, true);
 /* 存档 menu (was 备份): the slots, checkmark on this page's, then 管理存档 and the backup commands. With several
@@ -169,7 +176,7 @@ function recordCard(view, r, index, drawn) {
   if (!drawn) return `${open} class="${recordChipClass(r, editing)}card-pending" inert></button>`;
   const level = levelLabel(item, view.levels[index]), shown = shownClass(item, r), happy = r.ratingPending ? null : r.happy;
   const label = `${c.name} ${level}，${statusWord(r.status)}${r.ratingPending ? '待评价' : r.happy ? '满意' : '不满意'}，提升 ${r.stats.length} 点：${r.stats.join('、') || '无'}。${cardAction(r.status, editing, '编辑记录')}`;
-  const head = phone ? mobileCardHead(level, shown.profession) : `<div><b>${level}</b>${summaryClassMarkup(shown.profession, c.id, index, false)}${cardRatingMarkup(happy, c.id, index, false)}</div>`;
+  const head = phone ? mobileCardHead(level, shown.profession) : `<div>${cardLevelMarkup(level)}${summaryClassMarkup(shown.profession, c.id, index, false)}${cardRatingMarkup(happy, c.id, index, false)}</div>`;
   return `${open} aria-label="${label}" class="${recordChipClass(r, editing)}">${editing ? pencilIcon('edit-pencil') : ''}${head}<strong>+${r.stats.length}</strong><p>${recordStats(r.stats)}</p>${phone ? mobileCardSide(shown.profession, shown.ride, happy, c.id, index, false, false) : ''}${statusOverlay(r.status)}</button>`;
 }
 function queueCard(view, row, drawn) {
@@ -179,7 +186,7 @@ function queueCard(view, row, drawn) {
   if (!drawn) return `${open} class="${queueChipClass(row, editing)}card-pending" inert></button>`;
   const level = levelLabel(item, row.displayLevel), better = window.RiggingSeed.hasRecommendation(state, item, c, row);
   const label = `${c.name} ${row.corrected ? '已修正' : '预测'} ${level}，${statusWord(row.status)}提升 ${row.stats.length} 点：${row.stats.join('、') || '无'}。考试至少 ${row.examMinimum}% 才能合格。${cardAction(row.status, editing, '修正这一条')}`;
-  const head = phone ? mobileCardHead(level, row.profession) : `<div><b>${level}</b>${summaryClassMarkup(row.profession, c.id, row.index, true, better)}${cardRatingMarkup(row.happy, c.id, row.index, true)}</div>`;
+  const head = phone ? mobileCardHead(level, row.profession) : `<div>${cardLevelMarkup(level)}${summaryClassMarkup(row.profession, c.id, row.index, true, better)}${cardRatingMarkup(row.happy, c.id, row.index, true)}</div>`;
   return `${open} aria-label="${label}" class="${queueChipClass(row, editing)}">${editing ? pencilIcon('edit-pencil') : ''}${head}<strong>+${growth}</strong><p>${recordStats(row.stats)}</p>${queueExamMarkup(row)}${phone ? mobileCardSide(row.profession, row.ride, row.happy, c.id, row.index, true, better) : ''}${row.handDrawnMark && row.status !== 'upgraded' ? HAND_DRAWN_MARK : ''}${statusOverlay(row.status)}</button>`;
 }
 function renderSummary() {

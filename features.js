@@ -1127,15 +1127,50 @@ function bindTemplateSwipe(list, enabled) {
   return reveal;
 }
 
-let expectationTip = null, expectationTipTimer, expectationTipOwner = null;
-const TIP_OWNERS = '[data-expectation-detail],[data-setup-expectation],[data-setup-ride],.record-chip [data-profession]';
-function hideExpectationTip() { clearTimeout(expectationTipTimer); expectationTip?.remove(); expectationTipOwner?.removeAttribute('aria-describedby'); expectationTipOwner=null; expectationTip=null; }
-function showExpectationTip(b) {
+let expectationTip = null, expectationTipTimer, expectationTipOwner = null, expectationTipPinned = false;
+const TIP_OWNERS = '[data-expectation-detail],[data-setup-expectation],[data-setup-ride],.record-chip [data-profession],.record-chip [data-cumulative-level]';
+function cumulativeGrowthTip(anchor) {
+  const chip = anchor.closest('.record-chip');
+  if (!chip) return '';
+  const isQueue = Boolean(chip.dataset.queue);
+  const id = isQueue ? chip.dataset.queue : chip.dataset.edit;
+  const index = Number(chip.dataset.index);
+  const item = state.roster.find(r => r.id === id);
+  if (!item || !Number.isInteger(index)) return '';
+  const queue = isQueue ? window.RiggingSeed.queueRows(state, item, char(id), index + 1, index + 1) : [];
+  if (isQueue ? !queue[index] : (!item.records[index] || item.records[index].deleted)) return '';
+  const summary = M.cumulativeGrowth(item, isQueue ? { queueIndex: index } : { recordIndex: index }, queue);
+  const levelText = escapeValue(anchor.textContent.trim());
+  const title = summary.isSkipped ? `累计成长 · ${levelText} 已跳过` : `累计成长 · 至 ${levelText}`;
+  const subtitle = summary.isSkipped
+    ? `本级已跳过，未计入 · 共 ${summary.counted} 次升级${summary.skipped > 1 ? `（排除 ${summary.skipped} 次跳过）` : ''}`
+    : `共 ${summary.counted} 次升级${summary.skipped ? ` · 已排除 ${summary.skipped} 次跳过` : ''}`;
+  const cells = STATS.map((stat, i) => {
+    const total = summary.totals[i], delta = summary.current[i];
+    const valueText = total ? `+${total}` : '—';
+    const deltaHtml = delta ? `<span class="cumulative-delta">(+${delta})</span>` : '';
+    return `<span class="mini-stat ${total ? 'active' : ''} ${delta ? 'current-gain' : ''}" style="--row:${i < 5 ? i + 1 : i - 3};--col:${i < 5 ? 1 : 2}"><span>${stat}</span><b>${valueText}${deltaHtml}</b></span>`;
+  }).join('');
+  return `<div class="cumulative-tip"><div class="cumulative-head"><div class="cumulative-titles"><strong>${title}</strong><span>${subtitle}</span></div><b class="cumulative-total">+${summary.totalPoints}</b></div><div class="mini-stats">${cells}</div></div>`;
+}
+function hideExpectationTip() { clearTimeout(expectationTipTimer); expectationTip?.remove(); expectationTipOwner?.removeAttribute('aria-describedby'); expectationTipOwner=null; expectationTip=null; expectationTipPinned=false; }
+function toggleCumulativeTip(b) {
+  if (expectationTip && expectationTipOwner === b) {
+    if (expectationTipPinned) hideExpectationTip();
+    else expectationTipPinned = true;
+    return;
+  }
+  showExpectationTip(b, true);
+}
+function showExpectationTip(b, pinned = false) {
   hideExpectationTip();
-  const setup=b.dataset.setupExpectation, rideOwner=b.dataset.setupRide, classOwner=b.matches('.record-chip [data-profession]');
-  const item=setup||rideOwner||classOwner?null:state.roster.find(i=>i.id===b.dataset.expectationDetail);if(!setup&&!rideOwner&&!classOwner&&!item)return;
+  const setup=b.dataset.setupExpectation, rideOwner=b.dataset.setupRide, classOwner=b.matches('.record-chip [data-profession]'), levelOwner=b.matches('.record-chip [data-cumulative-level]');
+  const item=setup||rideOwner||classOwner||levelOwner?null:state.roster.find(i=>i.id===b.dataset.expectationDetail);if(!setup&&!rideOwner&&!classOwner&&!levelOwner&&!item)return;
+  const markup = levelOwner ? cumulativeGrowthTip(b) : classOwner ? cardClassTip(b) : rideOwner ? `<p class="rule-default">${rideText(setupRide(rideOwner))}</p>` : setup ? (setupExpectationRule(setup)?ruleMarkup(setupExpectationRule(setup)):`<p class="rule-default">${defaultRuleText}</p>`) : b.hasAttribute('data-record-expectation') ? recordExpectationMarkup() : expectationRanges(item);
+  if (!markup) return;
   expectationTip=document.createElement('div');expectationTip.id='expectation-tooltip';expectationTip.className='expectation-tip';expectationTip.setAttribute('role','tooltip');
-  expectationTip.innerHTML=classOwner ? cardClassTip(b) : rideOwner ? `<p class="rule-default">${rideText(setupRide(rideOwner))}</p>` : setup ? (setupExpectationRule(setup)?ruleMarkup(setupExpectationRule(setup)):`<p class="rule-default">${defaultRuleText}</p>`) : b.hasAttribute('data-record-expectation') ? recordExpectationMarkup() : expectationRanges(item);document.body.append(expectationTip);
+  expectationTip.innerHTML=markup;document.body.append(expectationTip);
+  expectationTipPinned = pinned;
   // The first range heading carries an explicit edit action; the rest of the preview still clicks through to its owner.
   if(item)expectationTip.querySelector('.expectation-range h3')?.insertAdjacentHTML('beforeend',`<button type="button" class="tip-edit" data-tip-edit="${item.id}">编辑期望</button>`);
   expectationTipOwner=b;b.setAttribute('aria-describedby',expectationTip.id);
@@ -1146,12 +1181,13 @@ function showExpectationTip(b) {
   const height=Math.min(tip.height,useBelow?below:above);
   expectationTip.style.left=`${Math.max(edge,Math.min(innerWidth-tip.width-edge,r.left))}px`;
   expectationTip.style.top=`${useBelow?r.bottom+gap:r.top-gap-height}px`;
-  expectationTip.addEventListener('pointerleave',e=>{if(inTipBridge(e.clientX,e.clientY)){clearTimeout(expectationTipTimer);expectationTipTimer=setTimeout(settleExpectationTip,180);}else hideExpectationTip();});
+  expectationTip.addEventListener('pointerleave',e=>{if(expectationTipPinned)return;if(inTipBridge(e.clientX,e.clientY)){clearTimeout(expectationTipTimer);expectationTipTimer=setTimeout(settleExpectationTip,180);}else hideExpectationTip();});
   if(classOwner) expectationTip.addEventListener('click',e=>{
     const row=e.target.closest('[data-tip-step]');
     if(row?.dataset.tipStep==='better'){const mark=b.querySelector('[data-better]');if(mark)openBetterChoices(mark);}
     else if(row) openCardClass(b,row.dataset.tipStep);
   });
+  else if(levelOwner) expectationTip.addEventListener('click',e=>{ e.stopPropagation(); });
   // Other previews have nothing to click inside, so a click there is a near-miss on the owner: treat it as one.
   else expectationTip.addEventListener('click',e=>{
     const edit=e.target.closest('[data-tip-edit]')?.dataset.tipEdit;
@@ -1162,15 +1198,22 @@ function showExpectationTip(b) {
 document.addEventListener('pointerover',e=>{
   const b=e.target.closest(TIP_OWNERS);
   if(!b||e.pointerType!=='mouse'||b.contains(e.relatedTarget))return;
+  if(expectationTip && expectationTipOwner===b){clearTimeout(expectationTipTimer);return;}
   hideExpectationTip();
   expectationTipTimer=setTimeout(()=>showExpectationTip(b),250);
 });
 document.addEventListener('pointerout',e=>{
+  if(expectationTipPinned)return;
   const owner=e.target.closest(TIP_OWNERS);
   if(!owner||owner.contains(e.relatedTarget)||expectationTip?.contains(e.relatedTarget))return;
   clearTimeout(expectationTipTimer);
   expectationTipTimer=setTimeout(settleExpectationTip,180);
 });
+document.addEventListener('pointerdown',e=>{
+  if(!expectationTip)return;
+  if(expectationTip.contains(e.target)||expectationTipOwner?.contains(e.target))return;
+  hideExpectationTip();
+},true);
 /* The gap between the owner and its tip counts as part of the tip, so a slow move from one to the other
    (or a pause on the way) keeps it open. Only the hover area grows; nothing is drawn there. */
 let tipPointerX=-1,tipPointerY=-1;
@@ -1182,7 +1225,7 @@ function inTipBridge(x,y){
   return x>=Math.min(r.left,t.left)&&x<=Math.max(r.right,t.right)&&y>=top&&y<=bottom;
 }
 function settleExpectationTip(){
-  if(!expectationTip||expectationTip.matches(':hover')||expectationTipOwner?.matches(':hover'))return;
+  if(!expectationTip||expectationTipPinned||expectationTip.matches(':hover')||expectationTipOwner?.matches(':hover'))return;
   if(inTipBridge(tipPointerX,tipPointerY))expectationTipTimer=setTimeout(settleExpectationTip,180);
   else hideExpectationTip();
 }
@@ -1190,7 +1233,7 @@ document.addEventListener('scroll',e=>{if(!expectationTip?.contains(e.target))hi
 window.addEventListener('resize',hideExpectationTip);
 document.addEventListener('focusin',e=>{if(e.target.matches(TIP_OWNERS)&&document.documentElement.dataset.inputMode==='keyboard')showExpectationTip(e.target);});
 // Focus moving into the tip (a click on one of its rows) keeps it until that click lands.
-document.addEventListener('focusout',e=>{if(e.target===expectationTipOwner&&!expectationTip?.contains(e.relatedTarget))hideExpectationTip();});
+document.addEventListener('focusout',e=>{if(e.target===expectationTipOwner&&!expectationTipPinned&&!expectationTip?.contains(e.relatedTarget))hideExpectationTip();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')hideExpectationTip();});
 
 document.addEventListener('keydown',e=>{

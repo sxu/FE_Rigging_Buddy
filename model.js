@@ -19,6 +19,47 @@ window.RiggingModel = (() => {
     });
   }
   const nextLevel = item => (item.initialLevel ?? 0) + live(item).filter(r => r.status !== 'skipped').length + 1;
+  // Running cumulative stat gains from the first live record through `target`
+  // ({ recordIndex } for a saved record, or { queueIndex } for a forecast row).
+  // Non-skipped entries (accepted/upgraded and unmarked/future) contribute; skipped entries are excluded.
+  function cumulativeGrowth(item, target, queueRows = []) {
+    const totals = stats.map(() => 0);
+    const current = stats.map(() => 0);
+    let totalPoints = 0, currentPoints = 0, counted = 0, skipped = 0, entry = null;
+    const add = (row, isTarget) => {
+      if (row.status === 'skipped') {
+        skipped++;
+        if (isTarget) entry = row;
+        return;
+      }
+      counted++;
+      for (const stat of row.stats || []) {
+        const i = stats.indexOf(stat);
+        if (i < 0) continue;
+        const gain = row.plus2?.includes(stat) ? 2 : 1;
+        totals[i] += gain;
+        totalPoints += gain;
+        if (isTarget) { current[i] = gain; currentPoints += gain; }
+      }
+      if (isTarget) entry = row;
+    };
+    if (target.recordIndex !== undefined) {
+      for (let i = 0; i <= target.recordIndex && i < item.records.length; i++) {
+        const r = item.records[i];
+        if (!r || r.deleted) continue;
+        add(r, i === target.recordIndex);
+      }
+    } else if (target.queueIndex !== undefined) {
+      for (const r of item.records) {
+        if (!r || r.deleted) continue;
+        add(r, false);
+      }
+      for (let i = 0; i <= target.queueIndex && i < queueRows.length; i++) {
+        add(queueRows[i], i === target.queueIndex);
+      }
+    }
+    return { totals, current, totalPoints, currentPoints, counted, skipped, isSkipped: entry?.status === 'skipped' };
+  }
   // A person cannot leave Part 3, so everything after a Part 3 level-up marked 已升级 is Part 3.
   // Parallel to live(item). part3Only people always count as Part 3.
   function recordParts(item, part3Only = false) {
@@ -361,5 +402,5 @@ window.RiggingModel = (() => {
     }
     return data;
   }
-  return { stats, limits, copy, uid, live, nextSeq, level, displayLevels, nextLevel, recordParts, seedChain, ruleAt, insertionRule, insertRecord, validRule, directRuleStat, validExpectationDraft, templateNameLimit, ruleSize, evaluate, setRule, validRide, renameClass, migrate, normalize };
+  return { stats, limits, copy, uid, live, nextSeq, level, displayLevels, nextLevel, cumulativeGrowth, recordParts, seedChain, ruleAt, insertionRule, insertRecord, validRule, directRuleStat, validExpectationDraft, templateNameLimit, ruleSize, evaluate, setRule, validRide, renameClass, migrate, normalize };
 })();

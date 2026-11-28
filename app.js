@@ -995,7 +995,7 @@ document.addEventListener('pointerdown', e => {
   // completed drag, never the user's next button press.
   suppressGestureClickUntil = 0;
   clearTouchPress();
-  if (e.pointerType === 'mouse' || e.target.closest('.queue-exam')) return;
+  if (e.pointerType === 'mouse' || e.target.closest('.queue-exam,[data-cumulative-level]')) return;
   const button = e.target.closest('button:not(:disabled)');
   if (button?.matches('.expectation-link') || (UI_MEDIA.narrowLayout.matches && button?.matches('.expectation-setting'))) return;
   if (button) { touchPressedButton = button; button.classList.add('touch-pressed'); }
@@ -1044,6 +1044,8 @@ window.addEventListener('pointerdown', e => {
   } else dismissSeedMessage(bubble.dataset.seedStatus);
 }, true);
 app.addEventListener('click', async e => {
+  const cumulative = e.target.closest('[data-cumulative-level]');
+  if (cumulative) { e.preventDefault(); e.stopPropagation(); toggleCumulativeTip(cumulative); return; }
   const rate = e.target.closest('.queue-exam');
   if (rate) { toggleCardHandDrawnMark(rate); return; }
   // With a better choice marked, clicking anywhere on the class name opens the choices; changing the class
