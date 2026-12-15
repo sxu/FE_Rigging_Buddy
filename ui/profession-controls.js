@@ -1037,10 +1037,10 @@ async function openExamRecommend(id) {
   examPending.delete(id);
   const button = () => app.querySelector(`[data-exam="${id}"]`);
   if (!stats || page !== 'summary') return;
-  const marks = JSON.stringify(item.unlockedClasses), priorityBefore = JSON.stringify(item.statPriority), rowsBefore = JSON.stringify(item.seed?.rows);
+  const marks = JSON.stringify(item.unlockedClasses), priorityBefore = JSON.stringify(item.statPriority);
   await examDialog(item, c, stats);
-  // The marks, stat priorities, or an applied plan all affect the summary timeline and hints.
-  if (JSON.stringify(item.unlockedClasses) !== marks || JSON.stringify(item.statPriority) !== priorityBefore || JSON.stringify(item.seed?.rows) !== rowsBefore) render();
+  // The marks and stat priorities affect the summary timeline's recommendation hints.
+  if (JSON.stringify(item.unlockedClasses) !== marks || JSON.stringify(item.statPriority) !== priorityBefore) render();
   button()?.focus({ preventScroll: true });
 }
 // Rides as text, like the class box in 其他选择 but nothing to pick. A ride with hearts keeps its name and hearts in
@@ -1279,7 +1279,7 @@ function examDialog(item, c, stats) {
     const basisGroup = ranged ? `<div class="growth-basis" hidden><h3 class="better-caption">基准</h3>${growthSwitch('basis')}</div>` : '';
     const tabs = sheetTabs([{ id: 'exam', full: `${c.name} 的考试推荐`, short: '考试推荐' }, { id: 'growth', full: `${c.name} 的成长对比`, short: '成长对比' }, { id: 'plan', full: `${c.name} 的成长规划`, short: '成长规划' }], 'exam');
     dialog.classList.add('sheet-tabbed');
-    dialog.innerHTML = `<header class="has-tabs"><h2 id="exam-title">${c.name} 的考试推荐</h2>${growthSwitch('mode', 'exam-mode-head')}${tabs}</header><div class="exam-map"><aside class="exam-side"><div class="exam-filters">${slider}${levelSlider}${basisGroup}</div>${picks}<h3 class="better-caption exam-collapse-caption"><button type="button" class="exam-collapse" aria-expanded="true" aria-controls="exam-locked-list">未解锁${chevron}</button></h3></aside><section class="exam-col exam-locked" id="exam-locked-list"></section><section class="exam-col exam-unlocked"></section><section class="growth-col" aria-label="成长对比" hidden></section><section class="plan-col" aria-label="成长规划" hidden></section></div><footer class="better-actions"><button type="button" data-growth-add hidden>添加职业</button><button type="button" class="primary" data-plan-apply hidden>应用到预测</button><button type="button" data-plan-undo hidden>撤销应用</button><button data-dismiss>关闭</button></footer>`;
+    dialog.innerHTML = `<header class="has-tabs"><h2 id="exam-title">${c.name} 的考试推荐</h2>${growthSwitch('mode', 'exam-mode-head')}${tabs}</header><div class="exam-map"><aside class="exam-side"><div class="exam-filters">${slider}${levelSlider}${basisGroup}</div>${picks}<h3 class="better-caption exam-collapse-caption"><button type="button" class="exam-collapse" aria-expanded="true" aria-controls="exam-locked-list">未解锁${chevron}</button></h3></aside><section class="exam-col exam-locked" id="exam-locked-list"></section><section class="exam-col exam-unlocked"></section><section class="growth-col" aria-label="成长对比" hidden></section><section class="plan-col" aria-label="成长规划" hidden></section></div><footer class="better-actions"><button type="button" data-growth-add hidden>添加职业</button><button type="button" class="primary" data-plan-save hidden>保存规划</button><button type="button" data-plan-clear hidden>删除已保存规划</button><button data-dismiss>关闭</button></footer>`;
     const track = dialog.querySelector('.tier-slider');
     const filter = () => {
       for (const box of dialog.querySelectorAll('.exam-node')) box.hidden = Number(box.dataset.tier) > cap;
@@ -1617,8 +1617,8 @@ function examDialog(item, c, stats) {
     planner = typeof createOptimizerPanel === 'function' ? createOptimizerPanel({
       dialog,
       col: dialog.querySelector('.plan-col'),
-      applyButton: dialog.querySelector('[data-plan-apply]'),
-      undoButton: dialog.querySelector('[data-plan-undo]'),
+      saveButton: dialog.querySelector('[data-plan-save]'),
+      clearButton: dialog.querySelector('[data-plan-clear]'),
       item,
       c,
       stats,
@@ -1633,7 +1633,6 @@ function examDialog(item, c, stats) {
         dialog.classList.toggle('plan-has-locked', planner.active() && on);
         syncCaptionTop();
       },
-      onPlanApplied: () => {},
     }) : null;
     dialog.addEventListener('click', e => {
       if (planner?.click(e)) return;

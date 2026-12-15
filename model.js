@@ -197,6 +197,49 @@ window.RiggingModel = (() => {
       }
     }
   }
+  function growthPlanValid(plan) {
+    if (plan === undefined) return;
+    const bad = () => { throw Error('成长规划数据不正确'); };
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) bad();
+    const isLevel = v => Number.isInteger(v) && v >= 1 && v <= 99;
+    const isSeed = v => Number.isSafeInteger(v) && v >= 0 && v < 2 ** 32;
+    const isGainArr = arr => Array.isArray(arr) && arr.length === stats.length && arr.every(v => Number.isInteger(v) && v >= 0);
+    if (!isSeed(plan.seed)) bad();
+    if (!plan.range || typeof plan.range !== 'object' || Array.isArray(plan.range) || !isLevel(plan.range.from) || !isLevel(plan.range.to) || plan.range.from > plan.range.to) bad();
+    if (!Array.isArray(plan.steps) || !plan.steps.length || plan.steps.length > 200) bad();
+    if (plan.savedAt !== undefined && (typeof plan.savedAt !== 'string' || plan.savedAt.length > 128)) bad();
+    if (plan.totals !== undefined && !isGainArr(plan.totals)) bad();
+    if (plan.baselineTotals !== undefined && !isGainArr(plan.baselineTotals)) bad();
+    if (plan.skipsUsed !== undefined && (!Number.isInteger(plan.skipsUsed) || plan.skipsUsed < 0)) bad();
+    if (plan.switches !== undefined && (!Number.isInteger(plan.switches) || plan.switches < 0)) bad();
+    if (plan.priority !== undefined) statPriorityValid(plan.priority);
+    if (plan.settings !== undefined) {
+      const s = plan.settings;
+      if (!s || typeof s !== 'object' || Array.isArray(s)) bad();
+      if (s.maxSkips !== undefined && (!Number.isInteger(s.maxSkips) || s.maxSkips < 0 || s.maxSkips > 50)) bad();
+      if (s.includeLocked !== undefined && typeof s.includeLocked !== 'boolean') bad();
+      if (s.tierCap !== undefined && (!Number.isInteger(s.tierCap) || s.tierCap < 0 || s.tierCap > 5)) bad();
+    }
+    for (const step of plan.steps) {
+      if (!step || typeof step !== 'object' || Array.isArray(step)) bad();
+      if (!isSeed(step.seed) || !isLevel(step.displayLevel)) bad();
+      if (step.type === 'skip') {
+        if (step.examMinimum !== undefined && (!Number.isInteger(step.examMinimum) || step.examMinimum < 1 || step.examMinimum > 101)) bad();
+        if (step.unlockProfession !== undefined && step.unlockProfession !== null) {
+          renameClass(step, 'unlockProfession');
+          if (!window.PROFESSIONS.names.includes(step.unlockProfession)) bad();
+        }
+        if (step.examOnly100 !== undefined && typeof step.examOnly100 !== 'boolean') bad();
+      } else if (step.type === 'level') {
+        renameClass(step, 'profession');
+        if (!window.PROFESSIONS.names.includes(step.profession)) bad();
+        if (!Array.isArray(step.stats) || new Set(step.stats).size !== step.stats.length || step.stats.some(s => !stats.includes(s))) bad();
+        if (step.plus2 !== undefined && (!Array.isArray(step.plus2) || new Set(step.plus2).size !== step.plus2.length || step.plus2.some(s => !step.stats.includes(s)))) bad();
+        if (step.isSwitch !== undefined && typeof step.isSwitch !== 'boolean') bad();
+        if (step.isLocked !== undefined && typeof step.isLocked !== 'boolean') bad();
+      } else bad();
+    }
+  }
   function priorityTierMap(priority) {
     const tiers = Array.isArray(priority) && priority.length ? priority : [];
     const map = new Array(stats.length).fill(tiers.length);
@@ -356,6 +399,8 @@ window.RiggingModel = (() => {
         statPriorityValid(item.statPriority);
         if (!item.statPriority.length) delete item.statPriority;
       }
+      // 成长规划: persisted growth plan kept separately from live forecast rows. Optional.
+      if (item.growthPlan !== undefined) growthPlanValid(item.growthPlan);
       recordCount += item.records.length;
       if (recordCount > limits.records) throw Error('备份记录过多，请分开保存');
       const automaticUnlocks = new Set();
@@ -457,5 +502,5 @@ window.RiggingModel = (() => {
     }
     return data;
   }
-  return { stats, limits, copy, uid, live, nextSeq, level, displayLevels, nextLevel, cumulativeGrowth, recordParts, seedChain, ruleAt, insertionRule, insertRecord, validRule, directRuleStat, validExpectationDraft, templateNameLimit, ruleSize, evaluate, setRule, statPriorityValid, priorityTierMap, gainsVector, priorityVector, comparePriority, validRide, renameClass, migrate, normalize };
+  return { stats, limits, copy, uid, live, nextSeq, level, displayLevels, nextLevel, cumulativeGrowth, recordParts, seedChain, ruleAt, insertionRule, insertRecord, validRule, directRuleStat, validExpectationDraft, templateNameLimit, ruleSize, evaluate, setRule, statPriorityValid, growthPlanValid, priorityTierMap, gainsVector, priorityVector, comparePriority, validRide, renameClass, migrate, normalize };
 })();

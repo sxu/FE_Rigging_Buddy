@@ -457,6 +457,7 @@ window.RiggingOptimizer = (() => {
     const unlockedInPlan = steps.filter(s => s.type === 'skip' && s.unlockProfession).map(s => s.unlockProfession);
     const diff = totals.map((v, i) => v - baselineTotals[i]);
     return {
+      startSeed: startEntry.row.seed,
       startQueueIndex,
       baselineEndQueueIndex: slice.at(-1).queueIndex,
       range: { from: range.from, to: range.to },
@@ -477,80 +478,139 @@ window.RiggingOptimizer = (() => {
     };
   }
 
-  /* Apply a computed plan to item.seed.rows starting at plan.startQueueIndex.
-     Returns a deep snapshot of the previous item.seed.rows so the caller can undo cleanly. */
-  function applyPlanToForecast(state, item, c, plan) {
-    if (!item?.seed || !plan?.steps?.length) return null;
-    const internals = seed.internals;
-    const snapshot = model.copy(item.seed.rows || {});
-    const start = plan.startQueueIndex;
-    const end = start + plan.steps.length - 1;
-    const clearEnd = Math.max(end, plan.baselineEndQueueIndex ?? end);
+  /* Convert a computed plan into a compact, validated object suitable for item.growthPlan persistence. */
+  function serializePlan(plan, { maxSkips, includeLocked, tierCap, priority } = {}) {
+    if (!plan?.steps?.length) return null;
+    const out = {
+      savedAt: new Date().toISOString(),
+      seed: plan.startSeed ?? plan.steps[0].seed,
+      range: { from: plan.range.from, to: plan.range.to },
+      settings: {
+        maxSkips: Number.isInteger(maxSkips) ? maxSkips : plan.skipsUsed,
+        includeLocked: Boolean(includeLocked),
+        ...(Number.isInteger(tierCap) ? { tierCap } : {}),
+      },
+      totals: [...plan.totals],
+      baselineTotals: [...plan.baselineTotals],
+      skipsUsed: plan.skipsUsed,
+      switches: plan.switches,
+      steps: plan.steps.map(step => step.type === 'skip'
+        ? {
+            type: 'skip',
+            seed: step.seed,
+            displayLevel: step.displayLevel,
+            examMinimum: step.examMinimum,
+            ...(step.unlockProfession ? { unlockProfession: step.unlockProfession } : {}),
+            ...(step.examOnly100 ? { examOnly100: true } : {}),
+          }
+        : {
+            type: 'level',
+            seed: step.seed,
+            displayLevel: step.displayLevel,
+            profession: step.profession,
+            stats: [...step.stats],
+            ...(step.plus2?.length ? { plus2: [...step.plus2] } : {}),
+            ...(step.isSwitch ? { isSwitch: true } : {}),
+            ...(step.isLocked ? { isLocked: true } : {}),
+          }),
+    };
+    if (Array.isArray(priority) && priority.length) out.priority = priority.map(tier => [...tier]);
+    return out;
+  }
 
-    // Revert any old skip-unlock ownership inside the overwritten span.
-    for (let idx = start; idx <= clearEnd; idx++) {
-      const old = item.seed.rows?.[idx];
-      if (old) actions.revertSkipUnlock(item, old);
-    }
-
-    for (let i = 0; i < plan.steps.length; i++) {
-      const step = plan.steps[i];
-      const idx = start + i;
-      const saved = internals.savedRow(item, idx);
-      delete saved.status;
-      delete saved.part3;
-      delete saved.profession;
-      delete saved.ride;
-      delete saved.handDrawnMark;
-      delete saved.happy;
-      if (step.type === 'skip') {
-        saved.status = 'skipped';
-        saved.part3 = step.part3;
-        if (step.unlockProfession) {
-          saved.profession = step.unlockProfession;
-          saved.ride = step.unlockRide ? { ...step.unlockRide } : null;
-          saved.handDrawnMark = true;
+  /* Rebuild derived display totals for a persisted item.growthPlan so the UI renders it identically to a live plan. */
+  function hydrateSavedPlan(savedPlan) {
+    if (!savedPlan?.steps?.length) return null;
+    const totals = savedPlan.totals ? [...savedPlan.totals] : model.stats.map(() => 0);
+    if (!savedPlan.totals) {
+      for (const step of savedPlan.steps) {
+        if (step.type !== 'level') continue;
+        for (const stat of step.stats || []) {
+          const i = model.stats.indexOf(stat);
+          if (i >= 0) totals[i] += step.plus2?.includes(stat) ? 2 : 1;
         }
-      } else {
-        saved.profession = step.profession;
-        saved.ride = step.ride ? { ...step.ride } : null;
       }
     }
-    // Clear any leftover skips from the replaced span if the new plan used fewer skips.
-    for (let idx = end + 1; idx <= clearEnd; idx++) {
-      const saved = item.seed.rows?.[idx];
-      if (!saved) continue;
-      if (saved.status === 'skipped') { delete saved.status; delete saved.part3; delete saved.handDrawnMark; }
-      internals.prune(item, idx);
-    }
+    const baselineTotals = savedPlan.baselineTotals ? [...savedPlan.baselineTotals] : [...totals];
+    const diff = totals.map((v, i) => v - baselineTotals[i]);
+    const priority = savedPlan.priority || null;
+    const priorityVec = model.priorityVector(totals, priority);
+    const baselineVec = model.priorityVector(baselineTotals, priority);
+    const unlockedInPlan = savedPlan.steps.filter(s => s.type === 'skip' && s.unlockProfession).map(s => s.unlockProfession);
+    const skipsUsed = savedPlan.skipsUsed ?? savedPlan.steps.filter(s => s.type === 'skip').length;
+    const switches = savedPlan.switches ?? savedPlan.steps.filter(s => s.type === 'level' && s.isSwitch).length;
+    return {
+      savedAt: savedPlan.savedAt || null,
+      startSeed: savedPlan.seed,
+      range: { from: savedPlan.range.from, to: savedPlan.range.to },
+      settings: savedPlan.settings || {},
+      priority,
+      levels: savedPlan.steps.filter(s => s.type === 'level').length,
+      skipsUsed,
+      switches,
+      unlockedInPlan,
+      steps: savedPlan.steps.map(step => ({ ...step, plus2: step.plus2 || [] })),
+      totals,
+      totalPoints: totalPoints(totals),
+      priorityVec,
+      baselineTotals,
+      baselinePoints: totalPoints(baselineTotals),
+      baselineVec,
+      diff,
+      deltaPoints: totalPoints(totals) - totalPoints(baselineTotals),
+      improves: model.comparePriority(priorityVec, baselineVec) > 0,
+    };
+  }
 
-    // Prune redundant inherited profession/ride overrides inside [start, end], matching seed.applyFound.
-    const signature = () => JSON.stringify(seed.queueRows(state, item, c, 0, clearEnd + 2).map(row => [row.profession, row.storedRide, row.part3, row.status]));
-    const wanted = signature();
-    for (let idx = start; idx <= end; idx++) {
-      const saved = item.seed.rows?.[idx];
-      if (!saved) continue;
-      for (const keys of [['profession', 'ride'], ['ride'], ['profession']]) {
-        if (!keys.every(key => Object.hasOwn(saved, key))) continue;
-        const taken = keys.map(key => [key, saved[key]]);
-        keys.forEach(key => delete saved[key]);
-        if (signature() === wanted) break;
-        taken.forEach(([key, value]) => { saved[key] = value; });
+  /* Match a persisted growthPlan against the character's current live forecast without mutating item.seed.rows.
+     Returns per-step status ('done' | 'current' | 'upcoming' | 'diverged') and overall alignment. */
+  function matchPlanProgress(state, item, c, savedPlan) {
+    if (!savedPlan?.steps?.length) return null;
+    const doneSeeds = new Set();
+    const upcomingSeeds = new Set();
+    let currentSeed = null;
+    if (seed.ready() && item?.seed) {
+      const all = seed.queueRows(state, item, c, 0, Infinity);
+      const afterUpgraded = all.findLastIndex(row => row.status === 'upgraded') + 1;
+      const firstNormalIdx = all.findIndex((row, idx) => idx >= afterUpgraded && row.status === 'normal');
+      for (let i = 0; i < all.length; i++) {
+        const row = all[i];
+        if (firstNormalIdx < 0 || i < firstNormalIdx || row.status !== 'normal') {
+          doneSeeds.add(row.seed);
+        } else {
+          if (i === firstNormalIdx) currentSeed = row.seed;
+          upcomingSeeds.add(row.seed);
+        }
       }
-      internals.prune(item, idx);
+      // Also extend upcomingSeeds along the deterministic RNG chain in case the plan includes skips past all.length.
+      if (all.length) {
+        let s = all.at(-1).seed;
+        const extra = savedPlan.steps.length + 10;
+        for (let i = 0; i < extra; i++) {
+          s = seed.internals.advance(s);
+          upcomingSeeds.add(s);
+        }
+      }
     }
-    return snapshot;
+    let doneCount = 0, upcomingCount = 0, divergedCount = 0, currentIndex = -1;
+    const statuses = savedPlan.steps.map((step, index) => {
+      if (currentSeed !== null && step.seed === currentSeed) {
+        currentIndex = index;
+        upcomingCount++;
+        return 'current';
+      }
+      if (doneSeeds.has(step.seed)) { doneCount++; return 'done'; }
+      if (upcomingSeeds.has(step.seed)) { upcomingCount++; return 'upcoming'; }
+      divergedCount++;
+      return 'diverged';
+    });
+    const total = savedPlan.steps.length;
+    const alignment = doneCount === total ? 'completed'
+      : divergedCount === total ? 'diverged'
+      : divergedCount > 0 ? 'partial'
+      : 'aligned';
+    return { statuses, doneCount, upcomingCount, divergedCount, currentIndex, alignment };
   }
 
-  function restoreForecastSnapshot(item, snapshot) {
-    if (!item?.seed || !snapshot) return false;
-    // Revert any skip-unlock ownership introduced after snapshot.
-    for (const row of Object.values(item.seed.rows || {})) actions.revertSkipUnlock(item, row);
-    const copy = model.copy(snapshot);
-    if (Object.keys(copy).length) item.seed.rows = copy;
-    else delete item.seed.rows;
-    return true;
-  }
-
-  return { MAX_SKIPS_LIMIT, candidateClasses, optimize, applyPlanToForecast, restoreForecastSnapshot };
+  return { MAX_SKIPS_LIMIT, candidateClasses, optimize, serializePlan, hydrateSavedPlan, matchPlanProgress };
 })();

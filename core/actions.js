@@ -415,7 +415,15 @@ window.RiggingActions = (() => {
     if (cleaned.length) item.statPriority = cleaned; else delete item.statPriority;
   }
 
-  return { classAvailable, classAllowed, classUnlocked, setClassUnlocked, revertSkipUnlock, setExamRange, setStatPriority, currentProfession, shownClass, rideKind, rideOptions, usableRide, storedRide, rememberedRide, rememberRides, applyRecordClass, clearForecastClassOverrides,
+  /* 成长规划: save or clear the character's persisted plan without mutating item.seed.rows. */
+  function setGrowthPlan(item, plan) {
+    if (!plan) { delete item.growthPlan; return; }
+    const copy = model.copy(plan);
+    model.growthPlanValid(copy);
+    item.growthPlan = copy;
+  }
+
+  return { classAvailable, classAllowed, classUnlocked, setClassUnlocked, revertSkipUnlock, setExamRange, setStatPriority, setGrowthPlan, currentProfession, shownClass, rideKind, rideOptions, usableRide, storedRide, rememberedRide, rememberRides, applyRecordClass, clearForecastClassOverrides,
     draftRule, newRecordDraft, newInsertDraft, insertionIndex, insertionPart, insertionLevel, canInsertBefore, applyDraftRating, saveRecord, cycleRecordStatus,
     softDelete, clearRecords, dropSeed, canUndoDelete, undoDelete, planMove, setExpectations };
 })();

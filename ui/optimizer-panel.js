@@ -1,13 +1,15 @@
 /* 成长规划 (examDialog's third view): per-character stat priority editor, unlocked-class pills,
    optional locked-class shortlist (default all on with 全选/全部取消), skip-budget stepper,
-   and multi-step class-switch / exam-skip optimizer preview + apply-to-forecast. */
-function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, stats, stack, getRange, getCap, level, icon, onPriorityChanged, onUnlocksChanged, onLockedToggle, onPlanApplied }) {
+   live multi-step optimizer preview, and a separately persisted saved plan (item.growthPlan)
+   with live progress tracking (never mutates item.seed.rows). */
+function createOptimizerPanel({ dialog, col, saveButton, clearButton, item, c, stats, stack, getRange, getCap, level, icon, onPriorityChanged, onUnlocksChanged, onLockedToggle }) {
   const model = window.RiggingModel;
   const actions = window.RiggingActions;
   const optimizer = window.RiggingOptimizer;
   const counted = stats.levels.length > 0;
 
   let active = false;
+  let initialized = false;
   let maxSkips = 3;
   let includeLocked = false;
   // Set of locked class names currently enabled in the shortlist; lockedAllMode stays true until user unchecks anything.
@@ -16,15 +18,14 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
   let lockedExpanded = true;
   let activeTier = 0; // Index of the tier currently targeted when tapping stats in the priority editor.
   let emptyExtraTier = false; // True right after user taps "+ 新梯队" before adding its first stat.
+  let resultTab = item.growthPlan ? 'saved' : 'live'; // 'saved' | 'live'
   let currentPlan = null;
-  let appliedSnapshot = null;
-  let appliedSignature = null;
   let runSeq = 0;
   let computing = false;
 
   const esc = text => String(text).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const signed = d => d > 0 ? `+${d}` : d < 0 ? `−${-d}` : '±0';
-  const planSignature = plan => plan ? JSON.stringify([plan.startQueueIndex, plan.steps.map(s => s.type === 'skip' ? ['s', s.unlockProfession] : ['l', s.profession])]) : '';
+  const planSignature = plan => plan ? JSON.stringify([plan.startSeed ?? plan.seed ?? null, plan.range?.from, plan.range?.to, (plan.steps || []).map(s => s.type === 'skip' ? ['s', s.seed, s.unlockProfession || null] : ['l', s.seed, s.profession])]) : '';
 
   function tiersCopy() {
     return (item.statPriority || []).map(tier => [...tier]);
@@ -48,6 +49,7 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     emptyExtraTier = false;
     syncActiveTier();
     onPriorityChanged?.();
+    resultTab = 'live';
     renderControls();
     void recompute();
   }
@@ -101,6 +103,7 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
 
   // Ensure lockedSelection stays synced with the allowed locked classes at current range & tier cap.
   function lockedList() {
+    if (!counted) return { unlocked: [], allLocked: [] };
     const { unlocked, allLocked } = optimizer.candidateClasses(state, item, c, stats, getRange(), { tierCap: getCap(), includeLocked: true });
     if (lockedSelection === null || lockedAllMode) {
       lockedSelection = new Set(allLocked);
@@ -215,15 +218,13 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     </section>`;
   }
 
-  function priorityTagFor(stat) {
-    const tiers = item.statPriority;
+  function priorityTagFor(stat, tiers) {
     if (!tiers?.length) return '';
     const idx = tiers.findIndex(t => t.includes(stat));
     return idx >= 0 ? `<em class="plan-t-badge">T${idx + 1}</em>` : '';
   }
 
-  function statTierClass(stat) {
-    const tiers = item.statPriority;
+  function statTierClass(stat, tiers) {
     if (!tiers?.length) return '';
     const idx = tiers.findIndex(t => t.includes(stat));
     if (idx === 0) return ' is-t1';
@@ -231,26 +232,36 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     return '';
   }
 
-  function summaryBoardMarkup(plan) {
+  function summaryBoardMarkup(plan, tiers) {
     const scale = Math.max(1, ...plan.diff.map(Math.abs));
     return `<span class="mini-stats plan-mini-stats" aria-hidden="true">${model.stats.map((stat, i) => {
       const value = plan.totals[i], d = plan.diff[i];
       const deltaText = d > 0 ? `<i class="exam-up">+${d}</i>` : d < 0 ? `<i class="exam-down">−${-d}</i>` : '';
       const bar = d ? `<i class="growth-bar ${d > 0 ? 'up' : 'down'}" style="--bar:${Math.abs(d) / scale}"></i>` : '';
-      return `<span class="mini-stat ${value ? 'active' : ''} ${d > 0 ? 'more' : d < 0 ? 'less' : ''}${statTierClass(stat)}" style="--row:${i < 5 ? i + 1 : i - 3};--col:${i < 5 ? 1 : 2}"><span>${stat}${priorityTagFor(stat)}</span><b>${value || '—'}${deltaText}</b>${bar}</span>`;
+      return `<span class="mini-stat ${value ? 'active' : ''} ${d > 0 ? 'more' : d < 0 ? 'less' : ''}${statTierClass(stat, tiers)}" style="--row:${i < 5 ? i + 1 : i - 3};--col:${i < 5 ? 1 : 2}"><span>${stat}${priorityTagFor(stat, tiers)}</span><b>${value || '—'}${deltaText}</b>${bar}</span>`;
     }).join('')}</span>`;
   }
 
-  function timelineMarkup(plan) {
-    return `<ol class="plan-timeline">${plan.steps.map(step => {
+  function stepStatusTag(status) {
+    if (status === 'current') return '<span class="plan-tag plan-tag-current">当前步骤</span>';
+    if (status === 'done') return '<span class="plan-tag plan-tag-done">已完成</span>';
+    if (status === 'diverged') return '<span class="plan-tag plan-tag-warn">已偏离</span>';
+    return '';
+  }
+
+  function timelineMarkup(plan, tiers, progress = null) {
+    return `<ol class="plan-timeline">${plan.steps.map((step, idx) => {
+      const st = progress?.statuses?.[idx] || null;
+      const stClass = st ? ` is-progress-${st}` : '';
+      const stTag = stepStatusTag(st);
       if (step.type === 'skip') {
         const isUnlock = Boolean(step.unlockProfession);
         const classInfo = isUnlock
           ? `<span class="plan-step-class">${icon(step.unlockProfession)}<span class="game-text">${esc(step.unlockProfession)}</span>${step.examOnly100 ? '<span class="plan-tag plan-tag-warn">仅100%</span>' : ''}</span>`
           : '<span class="plan-step-muted">任意考试（推进随机数）</span>';
-        return `<li class="plan-step plan-step-skip${isUnlock ? ' is-unlock' : ''}">
+        return `<li class="plan-step plan-step-skip${isUnlock ? ' is-unlock' : ''}${stClass}">
           <span class="plan-step-lv">LV ${step.displayLevel}<small>前</small></span>
-          <span class="plan-step-kind"><span class="plan-tag ${isUnlock ? 'plan-tag-gold' : 'plan-tag-skip'}">${isUnlock ? '考试解锁' : '考试跳过'}</span></span>
+          <span class="plan-step-kind"><span class="plan-tag ${isUnlock ? 'plan-tag-gold' : 'plan-tag-skip'}">${isUnlock ? '考试解锁' : '考试跳过'}</span>${stTag}</span>
           <div class="plan-step-main">${classInfo}</div>
           <span class="plan-exam-rate">及格率 ≥<b>${step.examMinimum}</b>%</span>
         </li>`;
@@ -258,73 +269,123 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
       const statChips = step.stats.length
         ? step.stats.map(stat => {
             const p2 = step.plus2.includes(stat);
-            return `<span class="plan-gain-chip${statTierClass(stat)}${p2 ? ' is-plus2' : ''}">${stat}${p2 ? '+2' : ''}</span>`;
+            return `<span class="plan-gain-chip${statTierClass(stat, tiers)}${p2 ? ' is-plus2' : ''}">${stat}${p2 ? '+2' : ''}</span>`;
           }).join('')
         : '<span class="plan-step-muted">无上涨</span>';
       const points = step.stats.length + step.plus2.length;
-      return `<li class="plan-step plan-step-level${step.isSwitch ? ' is-switch' : ''}">
+      return `<li class="plan-step plan-step-level${step.isSwitch ? ' is-switch' : ''}${stClass}">
         <span class="plan-step-lv better-level">${esc(level(step.displayLevel))}</span>
-        <span class="plan-step-class">${icon(step.profession)}<span class="game-text">${esc(step.profession)}</span>${step.isSwitch ? '<span class="plan-tag plan-tag-switch">转职</span>' : ''}${step.isLocked ? '<span class="plan-tag plan-tag-new">新</span>' : ''}</span>
+        <span class="plan-step-class">${icon(step.profession)}<span class="game-text">${esc(step.profession)}</span>${step.isSwitch ? '<span class="plan-tag plan-tag-switch">转职</span>' : ''}${step.isLocked ? '<span class="plan-tag plan-tag-new">新</span>' : ''}${stTag}</span>
         <div class="plan-step-gains">${statChips}</div>
         <span class="plan-step-pts">+${points}</span>
       </li>`;
     }).join('')}</ol>`;
   }
 
-  function resultMarkup() {
-    if (!counted) return '<p class="better-none">没有可以规划的预测</p>';
-    if (computing && !currentPlan) return '<p class="plan-status">正在计算最优成长方案…</p>';
-    if (!currentPlan) return '<p class="better-none">当前条件下无法生成方案</p>';
+  function formatSavedTime(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
 
-    const plan = currentPlan;
+  function renderPlanCard({ plan, tiers, isSaved, progress, skipBudget, hasSaved }) {
     const unlockLine = plan.unlockedInPlan.length
       ? `<div class="plan-metric"><span>新解锁</span><b>${plan.unlockedInPlan.map(esc).join('、')}</b></div>`
       : '';
-    const statusNote = plan.improves
-      ? '<span class="plan-tag plan-tag-good">优于当前预测</span>'
-      : '<span class="plan-tag plan-tag-skip">当前预测已最优</span>';
-    const tierSummary = item.statPriority?.length
-      ? `<div class="plan-tier-compare">${item.statPriority.map((tier, idx) => {
+    let statusNote = '';
+    if (isSaved && progress) {
+      if (progress.alignment === 'completed') statusNote = '<span class="plan-tag plan-tag-good">规划已全部完成</span>';
+      else if (progress.alignment === 'diverged') statusNote = '<span class="plan-tag plan-tag-warn">与当前种子不一致，可重新推演更新</span>';
+      else if (progress.alignment === 'partial') statusNote = '<span class="plan-tag plan-tag-warn">部分步骤已偏离当前预测</span>';
+      else statusNote = `<span class="plan-tag plan-tag-good">已完成 ${progress.doneCount}/${plan.steps.length} 步</span>`;
+    } else {
+      statusNote = plan.improves
+        ? '<span class="plan-tag plan-tag-good">优于当前预测</span>'
+        : '<span class="plan-tag plan-tag-skip">当前预测已最优</span>';
+    }
+    const savedTime = isSaved ? formatSavedTime(plan.savedAt) : '';
+    const tierSummary = tiers?.length
+      ? `<div class="plan-tier-compare">${tiers.map((tier, idx) => {
           const val = plan.priorityVec[idx] || 0, base = plan.baselineVec[idx] || 0, d = val - base;
           return `<span class="plan-tier-pill"><b>T${idx + 1}</b> ${tier.join('/')} <strong>${val}</strong>${d ? `<i class="${d > 0 ? 'exam-up' : 'exam-down'}">(${signed(d)})</i>` : ''}</span>`;
         }).join('')}</div>`
       : '';
+    const tabBar = hasSaved
+      ? `<div class="plan-result-tabs" role="tablist" aria-label="规划视图">
+          <button type="button" role="tab" class="plan-result-tab" data-plan-tab="saved" aria-selected="${resultTab === 'saved'}">已保存规划</button>
+          <button type="button" role="tab" class="plan-result-tab" data-plan-tab="live" aria-selected="${resultTab === 'live'}">实时推演</button>
+        </div>`
+      : '';
 
-    return `<section class="plan-card plan-result-card${computing ? ' is-loading' : ''}" aria-label="规划结果">
+    return `<section class="plan-card plan-result-card${!isSaved && computing ? ' is-loading' : ''}" aria-label="${isSaved ? '已保存规划' : '实时推演结果'}">
       <div class="plan-card-head">
         <div class="plan-card-title-wrap">
-          <h3 class="better-caption">最优方案 · ${esc(level(plan.range.from))}${plan.range.from === plan.range.to ? '' : `–${esc(level(plan.range.to))}`}</h3>
+          <h3 class="better-caption">${isSaved ? '已保存规划' : '最优方案'} · ${esc(level(plan.range.from))}${plan.range.from === plan.range.to ? '' : `–${esc(level(plan.range.to))}`}</h3>
           ${statusNote}
+          ${savedTime ? `<span class="plan-hint">保存于 ${savedTime}</span>` : ''}
         </div>
-        ${computing ? '<span class="plan-hint">更新中…</span>' : ''}
+        <div class="plan-head-actions">
+          ${!isSaved && computing ? '<span class="plan-hint">更新中…</span>' : ''}
+          ${tabBar}
+        </div>
       </div>
       <div class="plan-summary-row">
         <div class="better-node exam-node plan-summary-node">
           <span class="better-card">
             <span class="exam-gain"><b>${plan.totalPoints}</b>${plan.deltaPoints ? `<small class="${plan.deltaPoints > 0 ? 'plan-delta-up' : ''}">${signed(plan.deltaPoints)}</small>` : ''}</span>
-            ${summaryBoardMarkup(plan)}
+            ${summaryBoardMarkup(plan, tiers)}
           </span>
         </div>
         <div class="plan-metrics">
-          <div class="plan-metric"><span>总点数</span><b>${plan.totalPoints}</b><small>当前预测 ${plan.baselinePoints}（${signed(plan.deltaPoints)}）</small></div>
-          <div class="plan-metric"><span>考试跳过</span><b>${plan.skipsUsed} / ${maxSkips}</b><small>次</small></div>
+          <div class="plan-metric"><span>总点数</span><b>${plan.totalPoints}</b><small>基准预测 ${plan.baselinePoints}（${signed(plan.deltaPoints)}）</small></div>
+          <div class="plan-metric"><span>考试跳过</span><b>${plan.skipsUsed}${Number.isInteger(skipBudget) ? ` / ${skipBudget}` : ''}</b><small>次</small></div>
           <div class="plan-metric"><span>转职次数</span><b>${plan.switches}</b><small>次</small></div>
           ${unlockLine}
           ${tierSummary}
         </div>
       </div>
-      <h4 class="plan-sub-heading">步骤明细</h4>
-      ${timelineMarkup(plan)}
+      <h4 class="plan-sub-heading">${isSaved ? '已保存步骤（独立于预测队列，随实际进度自动标记）' : '步骤明细'}</h4>
+      ${timelineMarkup(plan, tiers, progress)}
     </section>`;
   }
 
+  function resultMarkup() {
+    const saved = item.growthPlan ? optimizer.hydrateSavedPlan(item.growthPlan) : null;
+    if (!saved && resultTab === 'saved') resultTab = 'live';
+    if (resultTab === 'saved' && saved) {
+      const progress = optimizer.matchPlanProgress(state, item, c, item.growthPlan);
+      return renderPlanCard({
+        plan: saved,
+        tiers: saved.priority,
+        isSaved: true,
+        progress,
+        skipBudget: saved.settings?.maxSkips,
+        hasSaved: true,
+      });
+    }
+    if (!counted) return '<p class="better-none">没有可以规划的预测</p>';
+    if (computing && !currentPlan) return '<p class="plan-status">正在计算最优成长方案…</p>';
+    if (!currentPlan) return '<p class="better-none">当前条件下无法生成方案</p>';
+    return renderPlanCard({
+      plan: currentPlan,
+      tiers: item.statPriority,
+      isSaved: false,
+      progress: null,
+      skipBudget: maxSkips,
+      hasSaved: Boolean(saved),
+    });
+  }
+
   function syncFooter() {
-    if (!applyButton || !undoButton) return;
-    applyButton.hidden = !active || !counted;
-    const isApplied = Boolean(appliedSignature && currentPlan && appliedSignature === planSignature(currentPlan));
-    applyButton.disabled = !currentPlan || computing || isApplied;
-    applyButton.textContent = isApplied ? '已应用到预测' : '应用到预测';
-    undoButton.hidden = !active || !appliedSnapshot;
+    if (!saveButton || !clearButton) return;
+    const hasSaved = Boolean(item.growthPlan);
+    const sameAsSaved = Boolean(hasSaved && currentPlan && planSignature(item.growthPlan) === planSignature(currentPlan));
+    saveButton.hidden = !active || !counted;
+    saveButton.disabled = !currentPlan || computing || sameAsSaved;
+    saveButton.textContent = sameAsSaved ? '已保存规划' : hasSaved ? '更新已保存规划' : '保存规划';
+    clearButton.hidden = !active || !hasSaved;
   }
 
   function renderControls() {
@@ -339,12 +400,12 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
   }
 
   function drawFull() {
-    if (!counted) {
+    if (!counted && !item.growthPlan) {
       col.innerHTML = '<p class="better-none">没有可以规划的预测</p>';
       syncFooter();
       return;
     }
-    col.innerHTML = `<div class="plan-controls-host">${priorityEditorMarkup()}${settingsMarkup()}</div><div class="plan-result-host">${resultMarkup()}</div>`;
+    col.innerHTML = `<div class="plan-controls-host">${counted ? priorityEditorMarkup() + settingsMarkup() : ''}</div><div class="plan-result-host">${resultMarkup()}</div>`;
     syncFooter();
   }
 
@@ -389,6 +450,7 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
       actions.setClassUnlocked(item, chosen, !actions.classUnlocked(item, chosen));
       markPressed();
       onUnlocksChanged?.();
+      resultTab = 'live';
       renderControls();
       void recompute();
     }, () => setTimeout(() => { if (dialog.open && !stack.closing) col.querySelector('[data-plan-unlock-add]')?.focus({ preventScroll: true }); }), [item.id], layers, part3);
@@ -399,31 +461,43 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     }
   }
 
-  function applyPlan() {
+  function savePlan() {
     if (!currentPlan || computing) return;
-    const snap = optimizer.applyPlanToForecast(state, item, c, currentPlan);
-    if (!snap) return;
-    if (!appliedSnapshot) appliedSnapshot = snap;
-    appliedSignature = planSignature(currentPlan);
-    syncFooter();
-    onPlanApplied?.();
-    if (typeof notify === 'function') notify('已将最优成长方案应用到预测队列');
+    const serialized = optimizer.serializePlan(currentPlan, {
+      maxSkips,
+      includeLocked,
+      tierCap: getCap(),
+      priority: item.statPriority,
+    });
+    if (!serialized) return;
+    actions.setGrowthPlan(item, serialized);
+    resultTab = 'saved';
+    renderResult();
+    if (typeof notify === 'function') notify('已保存成长规划');
   }
 
-  function undoApply() {
-    if (!appliedSnapshot) return;
-    optimizer.restoreForecastSnapshot(item, appliedSnapshot);
-    appliedSnapshot = null;
-    appliedSignature = null;
-    syncFooter();
-    onPlanApplied?.();
-    if (typeof notify === 'function') notify('已撤销成长规划应用');
+  function clearSavedPlan() {
+    if (!item.growthPlan) return;
+    actions.setGrowthPlan(item, null);
+    resultTab = 'live';
+    renderResult();
+    if (typeof notify === 'function') notify('已删除已保存的成长规划');
   }
 
   function onClick(e) {
     if (!active) return false;
-    if (e.target.closest('[data-plan-apply]')) { applyPlan(); return true; }
-    if (e.target.closest('[data-plan-undo]')) { undoApply(); return true; }
+    if (e.target.closest('[data-plan-save]')) { savePlan(); return true; }
+    if (e.target.closest('[data-plan-clear]')) { clearSavedPlan(); return true; }
+    const tabBtn = e.target.closest('[data-plan-tab]');
+    if (tabBtn) {
+      const nextTab = tabBtn.dataset.planTab;
+      if (nextTab !== resultTab) {
+        resultTab = nextTab;
+        renderResult();
+        if (resultTab === 'live' && !currentPlan && !computing) void recompute();
+      }
+      return true;
+    }
     const statBtn = e.target.closest('[data-plan-stat]');
     if (statBtn) { handleStatClick(statBtn.dataset.planStat); return true; }
     const selectTier = e.target.closest('[data-plan-select-tier]');
@@ -441,13 +515,14 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     const skipBtn = e.target.closest('[data-plan-skip]');
     if (skipBtn) {
       const next = Math.max(0, Math.min(optimizer.MAX_SKIPS_LIMIT, maxSkips + Number(skipBtn.dataset.planSkip)));
-      if (next !== maxSkips) { maxSkips = next; renderControls(); void recompute(); }
+      if (next !== maxSkips) { maxSkips = next; resultTab = 'live'; renderControls(); void recompute(); }
       return true;
     }
     const unlockRemove = e.target.closest('[data-plan-unlock-remove]');
     if (unlockRemove) {
       actions.setClassUnlocked(item, unlockRemove.dataset.planUnlockRemove, false);
       onUnlocksChanged?.();
+      resultTab = 'live';
       renderControls();
       void recompute();
       return true;
@@ -464,6 +539,7 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
       const selectAll = allToggle.dataset.planLockedAll === 'all';
       lockedAllMode = selectAll;
       lockedSelection = selectAll ? new Set(allLocked) : new Set();
+      resultTab = 'live';
       renderControls();
       void recompute();
       return true;
@@ -474,6 +550,7 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
       const name = lockedChip.dataset.planLockedToggle;
       if (lockedSelection.has(name)) lockedSelection.delete(name); else lockedSelection.add(name);
       lockedAllMode = allLocked.length > 0 && allLocked.every(n => lockedSelection.has(n));
+      resultTab = 'live';
       renderControls();
       void recompute();
       return true;
@@ -488,6 +565,7 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     includeLocked = box.checked;
     if (includeLocked && lockedSelection === null) lockedList();
     onLockedToggle?.(includeLocked);
+    resultTab = 'live';
     renderControls();
     void recompute();
     return true;
@@ -499,8 +577,19 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     includeLocked: () => includeLocked,
     enter() {
       active = true;
+      if (!initialized) {
+        initialized = true;
+        if (item.growthPlan?.settings) {
+          const s = item.growthPlan.settings;
+          if (Number.isInteger(s.maxSkips)) maxSkips = Math.max(0, Math.min(optimizer.MAX_SKIPS_LIMIT, s.maxSkips));
+          if (typeof s.includeLocked === 'boolean') includeLocked = s.includeLocked;
+        }
+        resultTab = item.growthPlan ? 'saved' : 'live';
+        if (includeLocked) onLockedToggle?.(true);
+      }
       col.hidden = false;
       drawFull();
+      // Compute live plan in the background so "保存规划"/"更新已保存规划" status is ready immediately.
       void recompute();
     },
     leave() {
@@ -512,11 +601,13 @@ function createOptimizerPanel({ dialog, col, applyButton, undoButton, item, c, s
     },
     refresh() {
       if (!active) return;
+      resultTab = 'live';
       renderControls();
       void recompute();
     },
     onTierCapChange() {
       if (active && includeLocked) {
+        resultTab = 'live';
         renderControls();
         void recompute();
       }
