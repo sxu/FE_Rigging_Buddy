@@ -1555,7 +1555,6 @@ function examDialog(item, c, stats) {
         switchSheetView(dialog, () => {
           dialog.classList.toggle('growth-mode', onGrowth);
           dialog.classList.toggle('plan-mode', onPlan);
-          dialog.classList.toggle('plan-has-locked', onPlan && Boolean(planner?.includeLocked()));
           const titles = { exam: '考试推荐', growth: '成长对比', plan: '成长规划' };
           dialog.querySelector('#exam-title').textContent = `${c.name} 的${titles[mode]}`;
           setSwitch('mode', mode);
@@ -1629,10 +1628,6 @@ function examDialog(item, c, stats) {
       icon,
       onPriorityChanged: () => { compute(); draw(); },
       onUnlocksChanged: () => { draw(); },
-      onLockedToggle: on => {
-        dialog.classList.toggle('plan-has-locked', planner.active() && on);
-        syncCaptionTop();
-      },
     }) : null;
     dialog.addEventListener('click', e => {
       if (planner?.click(e)) return;

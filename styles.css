@@ -5184,7 +5184,6 @@ html[data-input-mode="keyboard"] .wheel:focus { box-shadow:inset 0 0 0 2px var(-
 .route-segment.exam-mode-segment:has([data-value="plan"]:checked)::before { transform:translateX(200%); }
 @media (width <= 600px) { .route-segment.exam-mode-segment { width:204px; } }
 .exam-dialog.plan-mode :is(.exam-col, .growth-col, .growth-basis, .growth-basis-pick) { display:none; }
-.exam-dialog.plan-mode:not(.plan-has-locked) :is(.tier-filter, [data-pick="tier"]) { display:none; }
 .exam-dialog.plan-mode .exam-collapse { visibility:hidden; }
 .plan-col[hidden], .exam-dialog button[data-plan-save][hidden], .exam-dialog button[data-plan-clear][hidden] { display:none; }
 .exam-dialog.plan-mode:not(.better-mobile) footer [data-dismiss] { margin-left:auto; }
@@ -5218,6 +5217,8 @@ html[data-input-mode="keyboard"] .wheel:focus { box-shadow:inset 0 0 0 2px var(-
 .exam-dialog button.plan-step-btn:hover:not(:disabled) { background:var(--surface-hover); }
 .plan-step-val { min-width:34px; text-align:center; font:400 18px/1 var(--font-number); color:var(--gold); }
 .plan-switch-label { display:flex; align-items:center; gap:10px; cursor:pointer; font:13px/18px var(--font-ui); color:var(--text); }
+.plan-stepper.is-disabled, .plan-switch-label.is-disabled { opacity:.55; cursor:default; }
+.plan-stepper.is-disabled .plan-step-val { color:var(--muted); }
 .plan-checkbox { width:18px; height:18px; margin:0; accent-color:var(--gold); cursor:pointer; flex:none; }
 .plan-unlocked-box, .plan-locked-box { display:grid; gap:8px; padding-top:10px; border-top:1px solid var(--line); }
 .plan-unlocked-head, .plan-locked-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }

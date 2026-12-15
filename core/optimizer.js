@@ -51,11 +51,42 @@ window.RiggingOptimizer = (() => {
     return out;
   }
 
-  function compareState(a, b) {
+  function insertSorted(arr, value) {
+    const next = new Array(arr.length + 1);
+    let i = 0;
+    while (i < arr.length && arr[i] <= value) { next[i] = arr[i]; i++; }
+    next[i] = value;
+    while (i < arr.length) { next[i + 1] = arr[i]; i++; }
+    return next;
+  }
+
+  // Higher examMinimum is better for burn skips (easier to fail); lower examMinimum is better for unlocks (easier to pass).
+  function examQuality(skipExams, unlockCount) {
+    if (!skipExams || !skipExams.length) return 0;
+    const u = Math.min(unlockCount, skipExams.length);
+    let score = 0;
+    for (let i = 0; i < u; i++) score -= skipExams[i];
+    for (let i = u; i < skipExams.length; i++) score += skipExams[i];
+    return score;
+  }
+
+  function examSum(skipExams) {
+    let sum = 0;
+    if (skipExams) for (let i = 0; i < skipExams.length; i++) sum += skipExams[i];
+    return sum;
+  }
+
+  function compareCore(a, b) {
     const cmp = model.comparePriority(a.vec, b.vec);
     if (cmp !== 0) return cmp;
     if (a.skips !== b.skips) return b.skips - a.skips;
     return b.switches - a.switches;
+  }
+
+  function compareState(a, b, unlockCount = 0) {
+    const core = compareCore(a, b);
+    if (core !== 0) return core;
+    return examQuality(a.skipExams, unlockCount) - examQuality(b.skipExams, unlockCount);
   }
 
   function totalPoints(gains) {
@@ -65,9 +96,9 @@ window.RiggingOptimizer = (() => {
   }
 
   /* Post-pass: assign each newly unlocked locked class to an unassigned skip step strictly before
-     its first use. Because the DP enforces |S| <= k at every level-up, processing classes in order
-     of first use is guaranteed to succeed (Hall's theorem). Normal exams pick the lowest examMinimum
-     skip; 100%-only exams pick the highest examMinimum skip so low-rate steps remain for normal exams. */
+     its first use while preserving Hall's feasibility for all remaining unlocks.
+     Normal exams are assigned first to the lowest feasible examMinimum; 100%-only exams next to the
+     lowest remaining feasible examMinimum, leaving the highest examMinimum steps for burn skips. */
   function assignUnlockSkips(steps, state, itemId) {
     const firstUse = new Map();
     for (let i = 0; i < steps.length; i++) {
@@ -76,25 +107,48 @@ window.RiggingOptimizer = (() => {
         firstUse.set(step.profession, { index: i, profession: step.profession, part3: step.part3 });
       }
     }
-    const unlocks = [...firstUse.values()].sort((a, b) => a.index - b.index);
-    const usedSkips = new Set();
     const details = window.EXAM_DETAILS?.classes || {};
-    for (const target of unlocks) {
-      const only100 = Boolean(details[target.profession]?.o);
+    const unlocks = [...firstUse.values()]
+      .map(u => ({ ...u, only100: Boolean(details[u.profession]?.o) }))
+      .sort((a, b) => a.index - b.index);
+    if (!unlocks.length) return;
+
+    const allSkips = [];
+    for (let i = 0; i < steps.length; i++) if (steps[i].type === 'skip') allSkips.push(i);
+    const usedSkips = new Set();
+    const assigned = new Set();
+
+    // Check Hall's prefix condition for all still-unassigned unlocks if `candidateSkip` is used by `target`.
+    const feasibleAfter = (target, candidateSkip) => {
+      const remUnlocks = unlocks.filter(u => u !== target && !assigned.has(u));
+      const remSkips = allSkips.filter(s => s !== candidateSkip && !usedSkips.has(s));
+      let sIdx = 0;
+      for (let i = 0; i < remUnlocks.length; i++) {
+        while (sIdx < remSkips.length && remSkips[sIdx] < remUnlocks[i].index) sIdx++;
+        if (sIdx < i + 1) return false;
+      }
+      return true;
+    };
+
+    const ordered = [
+      ...unlocks.filter(u => !u.only100),
+      ...unlocks.filter(u => u.only100),
+    ];
+    for (const target of ordered) {
       let chosen = -1;
-      for (let i = 0; i < target.index; i++) {
-        if (steps[i].type !== 'skip' || usedSkips.has(i)) continue;
-        if (chosen < 0) { chosen = i; continue; }
-        const curr = steps[i].examMinimum, best = steps[chosen].examMinimum;
-        if (only100 ? (curr > best || (curr === best && i > chosen)) : (curr < best || (curr === best && i > chosen))) {
-          chosen = i;
-        }
+      for (const s of allSkips) {
+        if (s >= target.index || usedSkips.has(s)) continue;
+        if (!feasibleAfter(target, s)) continue;
+        if (chosen < 0) { chosen = s; continue; }
+        const curr = steps[s].examMinimum, best = steps[chosen].examMinimum;
+        if (curr < best || (curr === best && s > chosen)) chosen = s;
       }
       if (chosen >= 0) {
         usedSkips.add(chosen);
+        assigned.add(target);
         steps[chosen].unlockProfession = target.profession;
         steps[chosen].unlockRide = rideForClass(state, itemId, target.profession, steps[chosen].part3);
-        steps[chosen].examOnly100 = only100;
+        steps[chosen].examOnly100 = target.only100;
       }
     }
   }
@@ -109,7 +163,6 @@ window.RiggingOptimizer = (() => {
     if (!slice.length) return null;
 
     const L = slice.length;
-    const K = Math.max(0, Math.min(MAX_SKIPS_LIMIT, Math.floor(Number(maxSkips) || 0)));
     const priority = item.statPriority;
     const { count: vecLen } = model.priorityTierMap(priority);
     const zeroVec = new Array(vecLen).fill(0);
@@ -124,8 +177,12 @@ window.RiggingOptimizer = (() => {
     const baseLevel = startEntry.row.level;
     const startProfession = startEntry.row.profession;
 
-    const { unlocked, locked } = candidateClasses(state, item, c, stats, range, { tierCap, includeLocked, lockedPool });
+    const { unlocked, locked, allLocked } = candidateClasses(state, item, c, stats, range, { tierCap, includeLocked, lockedPool });
     if (!unlocked.length) return null;
+    // Zero-locked-class guard: if no locked exam classes remain at <= tierCap (or unit is fixed-class),
+    // no exam can be attempted to skip a level-up.
+    const canSkip = allLocked.length > 0;
+    const K = canSkip ? Math.max(0, Math.min(MAX_SKIPS_LIMIT, Math.floor(Number(maxSkips) || 0))) : 0;
 
     // Precompute consecutive RNG seeds and minimum exam pass rates for L + K steps.
     const totalSteps = L + K;
@@ -199,13 +256,14 @@ window.RiggingOptimizer = (() => {
 
     const startClassIdx = Math.max(0, unlocked.indexOf(startProfession));
     let bestTerminal = null;
+    let bestTerminalUnlockCount = 0;
 
     if (!activeLockedIndices.length || K === 0) {
-      // Exact O(L * K * |U|) DP for unlocked-only mode.
+      // Exact O(L * K * |U|) DP for unlocked-only mode. Every skip is a burn skip, so ties prefer higher examMinimum.
       const U = unlockedCount;
-      // dp[l][k][cls] = { vec, skips, switches, cls, prev, action }
+      // dp[l][k][cls] = { vec, skips, switches, skipExams, cls, prev, action }
       const dp = Array.from({ length: L + 1 }, () => Array.from({ length: K + 1 }, () => new Array(U).fill(null)));
-      dp[0][0][startClassIdx] = { vec: zeroVec, skips: 0, switches: 0, cls: startClassIdx, prev: null, action: null };
+      dp[0][0][startClassIdx] = { vec: zeroVec, skips: 0, switches: 0, skipExams: [], cls: startClassIdx, prev: null, action: null };
 
       for (let l = 0; l <= L; l++) {
         for (let k = 0; k <= K; k++) {
@@ -213,11 +271,12 @@ window.RiggingOptimizer = (() => {
           // Skip transition from (l, k) -> (l, k+1) (only before completing all L levels).
           if (l < L && k < K) {
             const nextSkipRow = dp[l][k + 1];
+            const skipRate = examMins[l + k];
             for (let ci = 0; ci < U; ci++) {
               const cur = row[ci];
               if (!cur) continue;
-              const cand = { vec: cur.vec, skips: k + 1, switches: cur.switches, cls: ci, prev: cur, action: { type: 'skip', l, k } };
-              if (!nextSkipRow[ci] || compareState(cand, nextSkipRow[ci]) > 0) nextSkipRow[ci] = cand;
+              const cand = { vec: cur.vec, skips: k + 1, switches: cur.switches, skipExams: insertSorted(cur.skipExams, skipRate), cls: ci, prev: cur, action: { type: 'skip', l, k } };
+              if (!nextSkipRow[ci] || compareState(cand, nextSkipRow[ci], 0) > 0) nextSkipRow[ci] = cand;
             }
           }
           if (l >= L) continue;
@@ -226,8 +285,8 @@ window.RiggingOptimizer = (() => {
           for (let ci = 0; ci < U; ci++) {
             const cur = row[ci];
             if (!cur) continue;
-            if (!best1 || compareState(cur, best1) > 0) { best2 = best1; best1 = cur; }
-            else if (!best2 || compareState(cur, best2) > 0) { best2 = cur; }
+            if (!best1 || compareState(cur, best1, 0) > 0) { best2 = best1; best1 = cur; }
+            else if (!best2 || compareState(cur, best2, 0) > 0) { best2 = cur; }
           }
           if (!best1) continue;
           const nextLevelRow = dp[l + 1][k];
@@ -238,13 +297,13 @@ window.RiggingOptimizer = (() => {
             const diffPred = best1.cls === ci ? best2 : best1;
             let chosen = null;
             if (samePred) {
-              chosen = { vec: addVec(samePred.vec, cell.pvec), skips: k, switches: samePred.switches, cls: ci, prev: samePred, action: { type: 'level', l, k, cls: ci } };
+              chosen = { vec: addVec(samePred.vec, cell.pvec), skips: k, switches: samePred.switches, skipExams: samePred.skipExams, cls: ci, prev: samePred, action: { type: 'level', l, k, cls: ci } };
             }
             if (diffPred) {
-              const cand = { vec: addVec(diffPred.vec, cell.pvec), skips: k, switches: diffPred.switches + 1, cls: ci, prev: diffPred, action: { type: 'level', l, k, cls: ci } };
-              if (!chosen || compareState(cand, chosen) > 0) chosen = cand;
+              const cand = { vec: addVec(diffPred.vec, cell.pvec), skips: k, switches: diffPred.switches + 1, skipExams: diffPred.skipExams, cls: ci, prev: diffPred, action: { type: 'level', l, k, cls: ci } };
+              if (!chosen || compareState(cand, chosen, 0) > 0) chosen = cand;
             }
-            if (chosen && (!nextLevelRow[ci] || compareState(chosen, nextLevelRow[ci]) > 0)) {
+            if (chosen && (!nextLevelRow[ci] || compareState(chosen, nextLevelRow[ci], 0) > 0)) {
               nextLevelRow[ci] = chosen;
             }
           }
@@ -253,32 +312,58 @@ window.RiggingOptimizer = (() => {
       for (let k = 0; k <= K; k++) {
         for (let ci = 0; ci < U; ci++) {
           const cur = dp[L][k][ci];
-          if (cur && (!bestTerminal || compareState(cur, bestTerminal) > 0)) bestTerminal = cur;
+          if (cur && (!bestTerminal || compareState(cur, bestTerminal, 0) > 0)) {
+            bestTerminal = cur;
+            bestTerminalUnlockCount = 0;
+          }
         }
       }
     } else {
       // Hall's-theorem Unlock-Slot DP for include-locked mode.
-      // State at (l, k): Map<unlockKey, { unlockArr, unlockSet, best, byClass: Map<cls, node> }>
+      // When unlockArr.length < k (unassigned skips could later become burns OR future unlocks),
+      // each (unlockKey, cls) keeps up to 2 tied core-optimal nodes: bestForBurn (high examQuality)
+      // and bestForUnlock (low examSum), so both burn skips and unlock skips get optimal examMinimums.
       const layers = Array.from({ length: L + 1 }, () => Array.from({ length: K + 1 }, () => new Map()));
       const insertState = (map, unlockKey, unlockArr, node) => {
+        const uCount = unlockArr.length;
+        const canUnlockMore = uCount < node.skips;
         let bucket = map.get(unlockKey);
         if (!bucket) {
-          bucket = { unlockKey, unlockArr, best: node, byClass: new Map([[node.cls, node]]) };
+          bucket = { unlockKey, unlockArr, best: node, byClass: new Map([[node.cls, [node]]]) };
           map.set(unlockKey, bucket);
           return;
         }
+        if (compareState(node, bucket.best, uCount) > 0) bucket.best = node;
         const existing = bucket.byClass.get(node.cls);
-        if (!existing || compareState(node, existing) > 0) {
-          bucket.byClass.set(node.cls, node);
-          if (compareState(node, bucket.best) > 0) bucket.best = node;
+        if (!existing) {
+          bucket.byClass.set(node.cls, [node]);
+          return;
         }
+        const core = compareCore(node, existing[0]);
+        if (core < 0) return;
+        if (core > 0) {
+          bucket.byClass.set(node.cls, [node]);
+          return;
+        }
+        // Tied on (vec, skips, switches): keep best for current uCount, plus lowest examSum if more unlocks are possible.
+        if (!canUnlockMore) {
+          if (compareState(node, existing[0], uCount) > 0) existing[0] = node;
+          return;
+        }
+        const pool = [...existing, node];
+        let bestBurn = pool[0], bestUnlock = pool[0];
+        for (let i = 1; i < pool.length; i++) {
+          if (examQuality(pool[i].skipExams, uCount) > examQuality(bestBurn.skipExams, uCount)) bestBurn = pool[i];
+          if (examSum(pool[i].skipExams) < examSum(bestUnlock.skipExams)) bestUnlock = pool[i];
+        }
+        bucket.byClass.set(node.cls, bestBurn === bestUnlock ? [bestBurn] : [bestBurn, bestUnlock]);
       };
 
       const pruneLayer = map => {
         if (map.size <= BEAM_WIDTH) return;
         // Keep the top buckets overall, while reserving at least a few slots for each unlock count |S|
         // so states with more remaining unlock capacity aren't prematurely evicted.
-        const buckets = [...map.values()].sort((a, b) => compareState(b.best, a.best));
+        const buckets = [...map.values()].sort((a, b) => compareState(b.best, a.best, b.unlockArr.length) || compareCore(b.best, a.best));
         const kept = new Map();
         const bySize = new Map();
         for (const bucket of buckets) {
@@ -308,7 +393,7 @@ window.RiggingOptimizer = (() => {
         return { arr: next, key: next.join(',') };
       };
 
-      const rootNode = { vec: zeroVec, skips: 0, switches: 0, cls: startClassIdx, prev: null, action: null };
+      const rootNode = { vec: zeroVec, skips: 0, switches: 0, skipExams: [], cls: startClassIdx, prev: null, action: null };
       insertState(layers[0][0], '', [], rootNode);
 
       const U = unlockedCount;
@@ -319,11 +404,14 @@ window.RiggingOptimizer = (() => {
           pruneLayer(map);
           for (const bucket of map.values()) {
             const { unlockKey, unlockArr, best, byClass } = bucket;
-            // Only keep class states within 1 switch of bucket.best's score (others can never beat best).
+            const uCount = unlockArr.length;
+            // Only keep class states within 1 switch of bucket.best's core score (others can never beat best).
             const liveNodes = [];
-            for (const node of byClass.values()) {
-              if (model.comparePriority(node.vec, best.vec) === 0 && node.switches <= best.switches + 1) {
-                liveNodes.push(node);
+            for (const list of byClass.values()) {
+              for (const node of list) {
+                if (model.comparePriority(node.vec, best.vec) === 0 && node.switches <= best.switches + 1) {
+                  liveNodes.push(node);
+                }
               }
             }
             if (!liveNodes.length) liveNodes.push(best);
@@ -331,36 +419,51 @@ window.RiggingOptimizer = (() => {
             // Skip transition (l, k) -> (l, k+1)
             if (l < L && k < K) {
               const skipMap = layers[l][k + 1];
+              const skipRate = examMins[l + k];
               for (const node of liveNodes) {
                 insertState(skipMap, unlockKey, unlockArr, {
-                  vec: node.vec, skips: k + 1, switches: node.switches, cls: node.cls,
+                  vec: node.vec, skips: k + 1, switches: node.switches, skipExams: insertSorted(node.skipExams, skipRate), cls: node.cls,
                   prev: node, action: { type: 'skip', l, k }
                 });
               }
             }
             if (l >= L) continue;
 
-            // Find best1 and best2 among liveNodes for O(1) free-class transition.
-            let best1 = null, best2 = null;
-            for (const node of liveNodes) {
-              if (!best1 || compareState(node, best1) > 0) { best2 = best1; best1 = node; }
-              else if (!best2 || compareState(node, best2) > 0) { best2 = node; }
-            }
+            // Track best burn-oriented and best unlock-oriented predecessors among liveNodes (plus second-best class for switch ties).
+            const pickTop2 = cmp => {
+              let b1 = null, b2 = null;
+              for (const node of liveNodes) {
+                if (!b1 || cmp(node, b1) > 0) {
+                  if (b1 && b1.cls !== node.cls) b2 = b1;
+                  b1 = node;
+                } else if (node.cls !== b1.cls && (!b2 || cmp(node, b2) > 0)) {
+                  b2 = node;
+                }
+              }
+              return [b1, b2];
+            };
+            const [burn1, burn2] = pickTop2((a, b) => compareState(a, b, uCount));
+            const [unl1, unl2] = uCount < k ? pickTop2((a, b) => compareCore(a, b) || (examSum(b.skipExams) - examSum(a.skipExams))) : [burn1, burn2];
             const nextLevelMap = layers[l + 1][k];
+
             const tryFreeClass = ci => {
               const cell = sim[ci][l][k];
               if (!cell) return;
-              const samePred = byClass.get(ci);
-              const diffPred = best1.cls === ci ? best2 : best1;
-              let chosen = null;
-              if (samePred && model.comparePriority(samePred.vec, best.vec) === 0) {
-                chosen = { vec: addVec(samePred.vec, cell.pvec), skips: k, switches: samePred.switches, cls: ci, prev: samePred, action: { type: 'level', l, k, cls: ci } };
+              const preds = [];
+              const sameList = byClass.get(ci);
+              if (sameList) {
+                for (const node of sameList) if (model.comparePriority(node.vec, best.vec) === 0) preds.push([node, 0]);
               }
-              if (diffPred) {
-                const cand = { vec: addVec(diffPred.vec, cell.pvec), skips: k, switches: diffPred.switches + 1, cls: ci, prev: diffPred, action: { type: 'level', l, k, cls: ci } };
-                if (!chosen || compareState(cand, chosen) > 0) chosen = cand;
+              for (const [p1, p2] of [[burn1, burn2], [unl1, unl2]]) {
+                const diff = p1 && p1.cls === ci ? p2 : p1;
+                if (diff) preds.push([diff, 1]);
               }
-              if (chosen) insertState(nextLevelMap, unlockKey, unlockArr, chosen);
+              for (const [pred, sw] of preds) {
+                insertState(nextLevelMap, unlockKey, unlockArr, {
+                  vec: addVec(pred.vec, cell.pvec), skips: k, switches: pred.switches + sw, skipExams: pred.skipExams, cls: ci,
+                  prev: pred, action: { type: 'level', l, k, cls: ci }
+                });
+              }
             };
 
             // Unlocked classes + already-unlocked-in-plan locked classes.
@@ -368,18 +471,21 @@ window.RiggingOptimizer = (() => {
             for (let i = 0; i < unlockArr.length; i++) tryFreeClass(unlockArr[i]);
 
             // New locked classes (allowed whenever |S| < k, i.e., an earlier unassigned skip exists).
-            if (unlockArr.length < k) {
+            if (uCount < k) {
+              const unlockPreds = unl1 && unl1 !== burn1 ? [unl1, burn1] : [burn1];
               for (let i = 0; i < activeLockedIndices.length; i++) {
                 const ci = activeLockedIndices[i];
                 if (unlockArr.includes(ci)) continue;
                 const cell = sim[ci][l][k];
                 if (!cell) continue;
                 const { arr: nextArr, key: nextKey } = keyWith(unlockArr, ci);
-                const cand = {
-                  vec: addVec(best1.vec, cell.pvec), skips: k, switches: best1.switches + 1, cls: ci,
-                  prev: best1, action: { type: 'level', l, k, cls: ci }
-                };
-                insertState(nextLevelMap, nextKey, nextArr, cand);
+                for (const pred of unlockPreds) {
+                  if (!pred) continue;
+                  insertState(nextLevelMap, nextKey, nextArr, {
+                    vec: addVec(pred.vec, cell.pvec), skips: k, switches: pred.switches + 1, skipExams: pred.skipExams, cls: ci,
+                    prev: pred, action: { type: 'level', l, k, cls: ci }
+                  });
+                }
               }
             }
           }
@@ -392,7 +498,12 @@ window.RiggingOptimizer = (() => {
       }
       for (let k = 0; k <= K; k++) {
         for (const bucket of layers[L][k].values()) {
-          if (!bestTerminal || compareState(bucket.best, bestTerminal) > 0) bestTerminal = bucket.best;
+          const uCount = bucket.unlockArr.length;
+          const cmp = bestTerminal ? compareCore(bucket.best, bestTerminal) : 1;
+          if (!bestTerminal || cmp > 0 || (cmp === 0 && examQuality(bucket.best.skipExams, uCount) > examQuality(bestTerminal.skipExams, bestTerminalUnlockCount))) {
+            bestTerminal = bucket.best;
+            bestTerminalUnlockCount = uCount;
+          }
         }
       }
     }
@@ -462,6 +573,8 @@ window.RiggingOptimizer = (() => {
       baselineEndQueueIndex: slice.at(-1).queueIndex,
       range: { from: range.from, to: range.to },
       levels: L,
+      canSkip,
+      availableLockedCount: allLocked.length,
       skipsUsed: bestTerminal.skips,
       switches: bestTerminal.switches,
       unlockedInPlan,

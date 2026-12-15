@@ -161,6 +161,8 @@ function createOptimizerPanel({ dialog, col, saveButton, clearButton, item, c, s
 
   function settingsMarkup() {
     const { unlocked, allLocked } = lockedList();
+    const canSkip = allLocked.length > 0;
+    const effectiveSkips = canSkip ? maxSkips : 0;
     const baseSet = new Set(window.PROFESSIONS.base);
     const unlockedChips = unlocked.map(name => {
       const isBase = baseSet.has(name);
@@ -170,7 +172,7 @@ function createOptimizerPanel({ dialog, col, saveButton, clearButton, item, c, s
     }).join('');
 
     let lockedSection = '';
-    if (includeLocked) {
+    if (includeLocked && canSkip) {
       const selectedCount = allLocked.filter(name => lockedSelection.has(name)).length;
       const anySelected = selectedCount > 0;
       const lockedChips = allLocked.length
@@ -190,19 +192,23 @@ function createOptimizerPanel({ dialog, col, saveButton, clearButton, item, c, s
       </div>`;
     }
 
+    const skipHint = canSkip
+      ? `每次考试推进 1 步随机数（当前阶级剩余 ${allLocked.length} 个未解锁职业可考）`
+      : '当前阶级已无未解锁职业，无法考试跳过';
+
     return `<section class="plan-card plan-settings-card" aria-label="规划参数">
       <div class="plan-controls-grid">
         <div class="plan-control-row">
-          <span class="plan-control-label">跳过上限<small>每次考试推进 1 步随机数</small></span>
-          <div class="plan-stepper" role="group" aria-label="跳过上限">
-            <button type="button" class="plan-step-btn" data-plan-skip="-1" ${maxSkips <= 0 ? 'disabled' : ''} aria-label="减少跳过上限">−</button>
-            <span class="plan-step-val" aria-live="polite">${maxSkips}</span>
-            <button type="button" class="plan-step-btn" data-plan-skip="1" ${maxSkips >= optimizer.MAX_SKIPS_LIMIT ? 'disabled' : ''} aria-label="增加跳过上限">+</button>
+          <span class="plan-control-label">跳过上限<small>${skipHint}</small></span>
+          <div class="plan-stepper${canSkip ? '' : ' is-disabled'}" role="group" aria-label="跳过上限">
+            <button type="button" class="plan-step-btn" data-plan-skip="-1" ${!canSkip || maxSkips <= 0 ? 'disabled' : ''} aria-label="减少跳过上限">−</button>
+            <span class="plan-step-val" aria-live="polite">${effectiveSkips}</span>
+            <button type="button" class="plan-step-btn" data-plan-skip="1" ${!canSkip || maxSkips >= optimizer.MAX_SKIPS_LIMIT ? 'disabled' : ''} aria-label="增加跳过上限">+</button>
           </div>
         </div>
         <div class="plan-control-row">
-          <label class="plan-switch-label">
-            <input type="checkbox" class="plan-checkbox" data-plan-include-locked ${includeLocked ? 'checked' : ''}>
+          <label class="plan-switch-label${canSkip ? '' : ' is-disabled'}">
+            <input type="checkbox" class="plan-checkbox" data-plan-include-locked ${includeLocked && canSkip ? 'checked' : ''} ${canSkip ? '' : 'disabled'}>
             <span>允许未解锁职业<small>转入未解锁职业需消耗 1 次考试跳过</small></span>
           </label>
         </div>
@@ -373,7 +379,7 @@ function createOptimizerPanel({ dialog, col, saveButton, clearButton, item, c, s
       tiers: item.statPriority,
       isSaved: false,
       progress: null,
-      skipBudget: maxSkips,
+      skipBudget: currentPlan.canSkip === false ? 0 : maxSkips,
       hasSaved: Boolean(saved),
     });
   }
@@ -606,7 +612,7 @@ function createOptimizerPanel({ dialog, col, saveButton, clearButton, item, c, s
       void recompute();
     },
     onTierCapChange() {
-      if (active && includeLocked) {
+      if (active) {
         resultTab = 'live';
         renderControls();
         void recompute();
