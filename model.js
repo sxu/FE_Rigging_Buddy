@@ -183,6 +183,56 @@ window.RiggingModel = (() => {
     }
     if (!item.expectations.length) delete item.expectations;
   }
+  // Stat priority tiers: optional array of non-empty stat arrays (ties within a tier).
+  // Unranked stats form a final bottom tier; unset means all 9 stats tied in one tier.
+  function statPriorityValid(priority) {
+    if (priority === undefined) return;
+    if (!Array.isArray(priority)) throw Error('属性优先级不正确');
+    const seen = new Set();
+    for (const tier of priority) {
+      if (!Array.isArray(tier) || !tier.length) throw Error('属性优先级不正确');
+      for (const stat of tier) {
+        if (!stats.includes(stat) || seen.has(stat)) throw Error('属性优先级不正确');
+        seen.add(stat);
+      }
+    }
+  }
+  function priorityTierMap(priority) {
+    const tiers = Array.isArray(priority) && priority.length ? priority : [];
+    const map = new Array(stats.length).fill(tiers.length);
+    tiers.forEach((tier, index) => {
+      for (const stat of tier) {
+        const i = stats.indexOf(stat);
+        if (i >= 0) map[i] = index;
+      }
+    });
+    const hasUnranked = map.some(t => t === tiers.length);
+    return { map, count: tiers.length + (hasUnranked ? 1 : 0) };
+  }
+  function gainsVector(outcome) {
+    if (Array.isArray(outcome)) return outcome;
+    const out = new Array(stats.length).fill(0);
+    for (const stat of outcome?.stats || []) {
+      const i = stats.indexOf(stat);
+      if (i >= 0) out[i] = outcome.plus2?.includes(stat) ? 2 : 1;
+    }
+    return out;
+  }
+  function priorityVector(outcome, priority) {
+    const gains = gainsVector(outcome);
+    const { map, count } = priorityTierMap(priority);
+    const vec = new Array(count).fill(0);
+    for (let i = 0; i < stats.length; i++) vec[map[i]] += gains[i] || 0;
+    return vec;
+  }
+  function comparePriority(a, b) {
+    const len = Math.max(a.length, b.length);
+    for (let i = 0; i < len; i++) {
+      const diff = (a[i] || 0) - (b[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
   function rangesValid(ranges) {
     if (ranges === undefined) return;
     if (!Array.isArray(ranges)) throw Error('期望区间格式不正确');
@@ -301,6 +351,11 @@ window.RiggingModel = (() => {
           || (r.from !== undefined && r.to !== undefined && r.from > r.to)) throw Error('考试推荐等级范围不正确');
         if (r.from === undefined && r.to === undefined) delete item.examRange;
       }
+      // 成长规划: per-character stat priority tiers. Optional, left out when empty.
+      if (item.statPriority !== undefined) {
+        statPriorityValid(item.statPriority);
+        if (!item.statPriority.length) delete item.statPriority;
+      }
       recordCount += item.records.length;
       if (recordCount > limits.records) throw Error('备份记录过多，请分开保存');
       const automaticUnlocks = new Set();
@@ -402,5 +457,5 @@ window.RiggingModel = (() => {
     }
     return data;
   }
-  return { stats, limits, copy, uid, live, nextSeq, level, displayLevels, nextLevel, cumulativeGrowth, recordParts, seedChain, ruleAt, insertionRule, insertRecord, validRule, directRuleStat, validExpectationDraft, templateNameLimit, ruleSize, evaluate, setRule, validRide, renameClass, migrate, normalize };
+  return { stats, limits, copy, uid, live, nextSeq, level, displayLevels, nextLevel, cumulativeGrowth, recordParts, seedChain, ruleAt, insertionRule, insertRecord, validRule, directRuleStat, validExpectationDraft, templateNameLimit, ruleSize, evaluate, setRule, statPriorityValid, priorityTierMap, gainsVector, priorityVector, comparePriority, validRide, renameClass, migrate, normalize };
 })();

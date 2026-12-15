@@ -74,13 +74,15 @@ window.RiggingSeed = (() => {
     choiceCache.set(key, list);
     return list;
   }
-  /* Choices that beat what a forecast row shows now: more points, or 满意 where the row is not.
-     Only rows we predicted count; a marked or corrected row is already settled. */
+  /* Choices that beat what a forecast row shows now: higher priority rank (or more points when no priority is set),
+     or 满意 where the row is not. Only rows we predicted count; a marked or corrected row is already settled. */
   function betterChoices(state, item, c, row) {
     if (!ready() || row.status !== 'normal' || row.corrected) return [];
-    const rule = model.ruleAt(item, model.nextSeq(item) + row.index), points = r => r.stats.length + r.plus2.length, base = points(row);
+    const rule = model.ruleAt(item, model.nextSeq(item) + row.index);
+    const priority = item.statPriority;
+    const baseVec = model.priorityVector(row, priority);
     return rowChoices(state, c, row).map(choice => ({ ...choice, happy: model.evaluate(rule, choice.stats) === true }))
-      .filter(choice => points(choice) > base || (row.happy !== true && choice.happy));
+      .filter(choice => model.comparePriority(model.priorityVector(choice, priority), baseVec) > 0 || (row.happy !== true && choice.happy));
   }
 
   // Class tier: 0 for 平民/贵族, then 初级 1 up to 神将 5.
@@ -111,9 +113,12 @@ window.RiggingSeed = (() => {
   function hasRecommendation(state, item, c, row) {
     if (!ready() || row.status !== 'normal' || row.corrected) return false;
     const unlockedOnly = recommendUnlockedOnly(state, item);
+    const priority = item.statPriority;
+    const baseScore = priority?.length ? model.priorityVector(row, priority).join(',') : row.stats.length + row.plus2.length;
     const key = [personId(c), row.seed, row.level, row.part3 ? 1 : 0, !row.part3 && state.route === 'other' ? 1 : 0,
-      row.stats.length + row.plus2.length, row.happy === true ? 1 : 0, recommendCap(state, row.part3 === true),
-      unlockedOnly ? item.unlockedClasses.join(',') : '', JSON.stringify(model.ruleAt(item, model.nextSeq(item) + row.index) ?? null)].join('|');
+      baseScore, row.happy === true ? 1 : 0, recommendCap(state, row.part3 === true),
+      unlockedOnly ? item.unlockedClasses.join(',') : '', priority?.length ? JSON.stringify(priority) : '',
+      JSON.stringify(model.ruleAt(item, model.nextSeq(item) + row.index) ?? null)].join('|');
     let marked = markCache.get(key);
     if (marked !== undefined) return marked;
     marked = recommendedChoices(state, item, c, row).length > 0;
@@ -139,18 +144,23 @@ window.RiggingSeed = (() => {
     const start = all.findLastIndex(row => row.status === 'upgraded') + 1;
     const rows = all.slice(start).filter(row => row.status === 'normal');
     const amount = (r, stat) => r.plus2.includes(stat) ? 2 : r.stats.includes(stat) ? 1 : 0;
-    const points = r => r.stats.length + r.plus2.length;
+    const priority = item.statPriority;
     const levels = [];
     let slice = Date.now();
     for (const [n, row] of rows.entries()) {
       const choices = betterChoices(context, item, c, row);
-      // 强烈推荐: the choices that raise the most points on this level, one or several.
-      const most = Math.max(...choices.map(points));
-      // row: what 成长对比 needs to grow any class on this level (its seed, real level, part) and what the forecast gives.
-      levels.push({ level: row.displayLevel, row: { seed: row.seed, level: row.level, part3: row.part3, profession: row.profession, ride: row.ride,
-        gains: model.stats.map(stat => amount(row, stat)) }, options: choices.map(choice => {
+      // 强烈推荐: the choices that rank highest on this level under the character's stat priority (or most points).
+      let bestVec = null;
+      const choiceVecs = choices.map(choice => {
+        const vec = model.priorityVector(choice, priority);
+        if (!bestVec || model.comparePriority(vec, bestVec) > 0) bestVec = vec;
+        return vec;
+      });
+      // row: what 成长对比 and 成长规划 need to grow any class on this level (its seed, real level, part) and what the forecast gives.
+      levels.push({ level: row.displayLevel, queueIndex: row.index, row: { seed: row.seed, level: row.level, part3: row.part3, profession: row.profession, ride: row.ride,
+        gains: model.stats.map(stat => amount(row, stat)) }, options: choices.map((choice, ci) => {
         const diff = model.stats.map(stat => amount(choice, stat) - amount(row, stat));
-        return { key: `${choice.profession}|${choice.ride?.id ?? ''}|${choice.ride?.level ?? 0}`, profession: choice.profession, ride: choice.ride, strong: points(choice) === most,
+        return { key: `${choice.profession}|${choice.ride?.id ?? ''}|${choice.ride?.level ?? 0}`, profession: choice.profession, ride: choice.ride, strong: bestVec !== null && model.comparePriority(choiceVecs[ci], bestVec) === 0,
           gain: diff.map(d => Math.max(0, d)), loss: diff.map(d => Math.max(0, -d)) };
       }) });
       if (Date.now() - slice > 12) {
@@ -168,7 +178,7 @@ window.RiggingSeed = (() => {
     const from = clamp(saved.from ?? stats.min), to = clamp(saved.to ?? stats.max);
     return from <= to ? { from, to } : { from: stats.min, to: stats.max };
   }
-  function examEntries(stats, from, to) {
+  function examEntries(stats, from, to, priority = null) {
     const options = new Map();
     let rows = 0;
     for (const { level, options: list } of stats.levels) {
@@ -191,6 +201,7 @@ window.RiggingSeed = (() => {
       byClass.get(option.profession).push(option);
     }
     const sum = list => list.reduce((a, b) => a + b, 0);
+    const hasPriority = Array.isArray(priority) && priority.length > 0;
     const entries = [];
     for (const list of byClass.values()) {
       const kept = list.filter(option => !list.some(other => other !== option && atLeast(other, option) && !sameAs(other, option)));
@@ -202,11 +213,13 @@ window.RiggingSeed = (() => {
       }
       for (const entry of merged) {
         const { ride, ...rest } = entry;
+        const net = hasPriority ? entry.gain.map((v, i) => v - entry.loss[i]) : null;
         entries.push({ ...rest, tier: classTier(entry.profession), gainTotal: sum(entry.gain), lossTotal: sum(entry.loss),
+          ...(hasPriority ? { priorityScore: model.priorityVector(net, priority) } : {}),
           gain: Object.fromEntries(model.stats.map((stat, i) => [stat, entry.gain[i]])), loss: Object.fromEntries(model.stats.map((stat, i) => [stat, entry.loss[i]])) });
       }
     }
-    entries.sort((a, b) => b.gainTotal - a.gainTotal || a.lossTotal - b.lossTotal || b.count - a.count);
+    entries.sort((a, b) => (hasPriority ? model.comparePriority(b.priorityScore, a.priorityScore) : 0) || b.gainTotal - a.gainTotal || a.lossTotal - b.lossTotal || b.count - a.count);
     return { rows, entries };
   }
 
@@ -673,5 +686,17 @@ window.RiggingSeed = (() => {
   }
 
   return { MIN_RECORDS, load, ready, eligible, queueRows, rowDisplayLevel, cycleRowStatus, toggleHandDrawnMark, clearForecast, rowDraft, draftPrediction, saveRow, applyRowClass, toggleRowHappy, betterChoices, recommendedChoices, hasRecommendation, classTier, recommendCap, recommendUnlockedOnly, examStats, examRange, examEntries, growthLevels, forecastLevels, growthTotals, hasCorrection, search, applyFound, chainKey, correctionTarget, canPlus2,
-    internals: { personId: c => personId(c), jobOf: name => jobs.get(name), eventOf, get game() { return game; } } };
+    internals: {
+      personId: c => personId(c),
+      jobOf: name => jobs.get(name),
+      eventOf,
+      computeGrowth,
+      statsOf,
+      simulateLevel: (seedValue, event) => engine.simulateLevel(seedValue, event),
+      simulateExam: (seedValue, probability = 100) => engine.simulateExam(seedValue, probability),
+      advance: seedValue => engine.advance(seedValue),
+      prune,
+      savedRow,
+      get game() { return game; }
+    } };
 })();

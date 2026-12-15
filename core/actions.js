@@ -398,7 +398,24 @@ window.RiggingActions = (() => {
     if (Object.keys(range).length) item.examRange = range; else delete item.examRange;
   }
 
-  return { classAvailable, classAllowed, classUnlocked, setClassUnlocked, revertSkipUnlock, setExamRange, currentProfession, shownClass, rideKind, rideOptions, usableRide, storedRide, rememberedRide, rememberRides, applyRecordClass, clearForecastClassOverrides,
+  /* 成长规划: per-character stat priority tiers (array of non-empty stat arrays). Empty tiers are dropped,
+     and an empty list removes the field so untouched characters stay clean in saves. */
+  function setStatPriority(item, tiers) {
+    const seen = new Set();
+    const cleaned = [];
+    for (const tier of tiers || []) {
+      const next = [];
+      for (const stat of tier || []) {
+        if (!model.stats.includes(stat) || seen.has(stat)) continue;
+        seen.add(stat);
+        next.push(stat);
+      }
+      if (next.length) cleaned.push(next);
+    }
+    if (cleaned.length) item.statPriority = cleaned; else delete item.statPriority;
+  }
+
+  return { classAvailable, classAllowed, classUnlocked, setClassUnlocked, revertSkipUnlock, setExamRange, setStatPriority, currentProfession, shownClass, rideKind, rideOptions, usableRide, storedRide, rememberedRide, rememberRides, applyRecordClass, clearForecastClassOverrides,
     draftRule, newRecordDraft, newInsertDraft, insertionIndex, insertionPart, insertionLevel, canInsertBefore, applyDraftRating, saveRecord, cycleRecordStatus,
     softDelete, clearRecords, dropSeed, canUndoDelete, undoDelete, planMove, setExpectations };
 })();

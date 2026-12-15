@@ -5177,6 +5177,112 @@ html[data-input-mode="keyboard"] .wheel:focus { box-shadow:inset 0 0 0 2px var(-
 .exam-dialog.better-mobile .growth-actions { gap:12px 8px; }
 .exam-dialog.better-mobile button.growth-action { position:relative; min-height:32px; }
 .exam-dialog.better-mobile button.growth-action::after { content:''; position:absolute; inset:-6px -4px; }
+/* 成长规划 (examDialog's third view): 3-way mode switch, priority editor, settings, summary and step timeline. */
+.route-segment.exam-mode-segment { grid-template-columns:repeat(3, 1fr); width:228px; }
+.route-segment.exam-mode-segment::before { width:calc(100% / 3); }
+.route-segment.exam-mode-segment:has([data-value="growth"]:checked)::before { transform:translateX(100%); }
+.route-segment.exam-mode-segment:has([data-value="plan"]:checked)::before { transform:translateX(200%); }
+@media (width <= 600px) { .route-segment.exam-mode-segment { width:204px; } }
+.exam-dialog.plan-mode :is(.exam-col, .growth-col, .growth-basis, .growth-basis-pick) { display:none; }
+.exam-dialog.plan-mode:not(.plan-has-locked) :is(.tier-filter, [data-pick="tier"]) { display:none; }
+.exam-dialog.plan-mode .exam-collapse { visibility:hidden; }
+.plan-col[hidden], .exam-dialog button[data-plan-apply][hidden], .exam-dialog button[data-plan-undo][hidden] { display:none; }
+.exam-dialog.plan-mode:not(.better-mobile) footer [data-dismiss] { margin-left:auto; }
+.plan-col { display:grid; grid-column:2 / -1; align-content:start; gap:14px; min-width:0; }
+.plan-controls-host { display:grid; gap:12px; }
+.plan-card { display:grid; gap:12px; padding:14px 16px; border:1px solid var(--line); border-radius:12px; background:var(--surface-field); min-width:0; }
+.plan-card-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; }
+.plan-card-title-wrap { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; min-width:0; }
+.plan-card-head .better-caption { margin:0; }
+.plan-hint { color:var(--muted); font:12px/16px var(--font-ui); }
+.plan-head-actions { display:flex; align-items:center; gap:6px; flex:none; }
+.plan-tiers { display:grid; gap:8px; }
+.plan-tier-row { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line); border-radius:10px; background:var(--surface-input); transition:border-color var(--motion-fast), background var(--motion-fast); }
+.plan-tier-row.active { border-color:#d8c39488; background:#d8c39412; }
+.exam-dialog button.plan-tier-badge { flex:none; width:auto; min-width:34px; min-height:28px; margin:0; padding:0 8px; border-radius:7px; border:1px solid var(--control-line); background:var(--surface-raised); color:var(--muted); font:600 12px/1 var(--font-ui); }
+.exam-dialog button.plan-tier-badge[aria-pressed="true"] { border-color:var(--gold); background:var(--gold); color:var(--on-accent); }
+.plan-tier-chips { display:flex; flex-wrap:wrap; align-items:center; gap:6px; flex:1; min-width:0; }
+.plan-tier-empty { color:var(--muted); font:12px/26px var(--font-ui); }
+.exam-dialog button.plan-stat-chip { width:auto; min-height:28px; margin:0; padding:0 10px; border:1px solid var(--control-line); border-radius:999px; background:var(--surface-raised); color:var(--text); font:13px/1 var(--font-ui); }
+.exam-dialog button.plan-stat-chip.in-tier { border-color:#d8c39477; background:var(--stat-active-surface); color:var(--stat-active-text); }
+.plan-tier-order { display:flex; gap:4px; flex:none; }
+.exam-dialog button.plan-tier-move { width:26px; min-width:26px; min-height:26px; margin:0; padding:0; border-radius:6px; font:12px/1 var(--font-ui); }
+.plan-unranked { display:flex; align-items:flex-start; gap:8px; padding-top:2px; }
+.plan-unranked-label { flex:none; color:var(--muted); font:12px/28px var(--font-ui); }
+.plan-controls-grid { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 24px; }
+.plan-control-row { display:flex; align-items:center; gap:12px; }
+.plan-control-label { display:grid; color:var(--text); font:13px/18px var(--font-ui); }
+.plan-control-label small, .plan-switch-label small { display:block; color:var(--muted); font:12px/16px var(--font-ui); }
+.plan-stepper { display:inline-flex; align-items:center; border:1px solid var(--control-line); border-radius:var(--control-radius); background:var(--surface-input); overflow:hidden; }
+.exam-dialog button.plan-step-btn { width:34px; min-width:34px; min-height:34px; margin:0; padding:0; border:0; border-radius:0; background:transparent; color:var(--text); font:16px/1 var(--font-ui); }
+.exam-dialog button.plan-step-btn:hover:not(:disabled) { background:var(--surface-hover); }
+.plan-step-val { min-width:34px; text-align:center; font:400 18px/1 var(--font-number); color:var(--gold); }
+.plan-switch-label { display:flex; align-items:center; gap:10px; cursor:pointer; font:13px/18px var(--font-ui); color:var(--text); }
+.plan-checkbox { width:18px; height:18px; margin:0; accent-color:var(--gold); cursor:pointer; flex:none; }
+.plan-unlocked-box, .plan-locked-box { display:grid; gap:8px; padding-top:10px; border-top:1px solid var(--line); }
+.plan-unlocked-head, .plan-locked-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.plan-sub-label { color:var(--muted); font:13px/20px var(--font-ui); }
+.plan-count-badge { display:inline-block; margin-left:4px; padding:0 6px; border-radius:999px; background:var(--surface-raised); color:var(--gold); font:400 12px/18px var(--font-number); }
+.plan-class-pills, .plan-locked-list { display:flex; flex-wrap:wrap; gap:6px; }
+.plan-locked-list[hidden] { display:none; }
+.plan-class-pill { display:inline-flex; align-items:center; gap:5px; min-height:28px; padding:2px 8px 2px 6px; border:1px solid var(--line); border-radius:8px; background:var(--surface-input); font:13px/18px var(--font-game); color:var(--text); }
+.plan-class-pill img, .plan-locked-chip img, .plan-step-class img { width:20px; height:20px; object-fit:contain; flex:none; }
+.exam-dialog button.plan-pill-x { width:20px; min-width:20px; min-height:20px; margin:0 -3px 0 1px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--muted); font:14px/1 var(--font-ui); }
+.exam-dialog button.plan-pill-x:hover { background:var(--surface-hover); color:var(--text); }
+.exam-dialog button.plan-locked-fold { width:auto; min-height:28px; margin:0; padding:0; border:0; background:transparent; color:var(--text); font:13px/20px var(--font-ui); }
+.exam-dialog button.plan-locked-chip { display:inline-flex; align-items:center; gap:5px; width:auto; min-height:30px; margin:0; padding:2px 9px 2px 6px; border:1px solid var(--line); border-radius:8px; background:var(--surface-input); color:var(--muted); font:13px/18px var(--font-game); opacity:.7; }
+.exam-dialog button.plan-locked-chip.selected { border-color:#d8c39488; background:#d8c39418; color:var(--text); opacity:1; }
+.plan-result-card.is-loading { opacity:.7; }
+.plan-status { margin:0; padding:24px 0; text-align:center; color:var(--muted); font:14px/20px var(--font-ui); }
+.plan-summary-row { display:flex; flex-wrap:wrap; align-items:flex-start; gap:16px; }
+.plan-summary-node .better-card { width:208px; }
+.plan-summary-node .exam-gain small.plan-delta-up { color:var(--green); }
+.plan-mini-stats .mini-stat.is-t1 { border-color:#d8c39488; }
+.plan-mini-stats .mini-stat.is-ranked { border-color:#d8c39444; }
+.plan-t-badge { margin-left:3px; padding:0 3px; border-radius:4px; background:#d8c39424; color:var(--gold); font:600 10px/13px var(--font-ui); font-style:normal; vertical-align:1px; }
+.plan-metrics { display:grid; gap:8px; flex:1 1 220px; min-width:0; align-content:start; }
+.plan-metric { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; font:13px/20px var(--font-ui); }
+.plan-metric > span { color:var(--muted); min-width:56px; }
+.plan-metric > b { font:400 18px/20px var(--font-number); color:var(--text); }
+.plan-metric > small { color:var(--muted); font:12px/16px var(--font-ui); }
+.plan-tier-compare { display:flex; flex-wrap:wrap; gap:6px; padding-top:4px; }
+.plan-tier-pill { display:inline-flex; align-items:baseline; gap:4px; padding:2px 8px; border:1px solid var(--line); border-radius:8px; background:var(--surface-input); font:12px/18px var(--font-ui); color:var(--muted); }
+.plan-tier-pill b { color:var(--gold); font-weight:600; }
+.plan-tier-pill strong { font:400 15px/18px var(--font-number); color:var(--text); }
+.plan-tier-pill i { font-style:normal; font:400 12px/16px var(--font-number); }
+.plan-sub-heading { margin:4px 0 0; color:var(--muted); font:12px/16px var(--font-ui); letter-spacing:.04em; }
+.plan-timeline { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.plan-step { display:grid; grid-template-columns:62px minmax(120px, auto) minmax(0, 1fr) auto; align-items:center; gap:6px 10px; padding:7px 10px; border:1px solid var(--line); border-radius:10px; background:var(--surface-input); }
+.plan-step-skip { border-left:3px solid var(--control-line); background:#132528; }
+.plan-step-skip.is-unlock { border-left-color:var(--gold); background:#d8c39410; }
+.plan-step-level.is-switch { border-left:3px solid var(--green); }
+.plan-step-lv { font:400 16px/18px var(--font-level-up); color:var(--gold); white-space:nowrap; }
+.plan-step-lv small { margin-left:2px; font:11px/14px var(--font-ui); color:var(--muted); }
+.plan-step-class { display:inline-flex; align-items:center; gap:5px; font:14px/18px var(--font-game); color:var(--text); min-width:0; }
+.plan-step-gains { display:flex; flex-wrap:wrap; gap:4px; min-width:0; }
+.plan-gain-chip { padding:1px 6px; border:1px solid var(--stat-line); border-radius:6px; background:var(--surface-raised); color:var(--stat-text); font:12px/16px var(--font-ui); white-space:nowrap; }
+.plan-gain-chip.is-t1 { border-color:var(--gold); background:var(--stat-active-surface); color:var(--stat-active-value); }
+.plan-gain-chip.is-ranked { border-color:#d8c39466; color:var(--stat-active-text); }
+.plan-gain-chip.is-plus2 { font-weight:600; }
+.plan-step-pts { font:400 16px/18px var(--font-number); color:var(--text); white-space:nowrap; text-align:right; }
+.plan-exam-rate { font:12px/18px var(--font-ui); color:var(--muted); white-space:nowrap; }
+.plan-exam-rate b { font:400 16px/18px var(--font-number); color:var(--gold); }
+.plan-step-muted { color:var(--muted); font:12px/18px var(--font-ui); }
+.plan-tag { display:inline-block; padding:0 6px; border-radius:6px; font:11px/18px var(--font-ui); white-space:nowrap; }
+.plan-tag-gold { background:#d8c39426; color:var(--gold); border:1px solid #d8c39466; }
+.plan-tag-skip { background:var(--surface-raised); color:var(--muted); border:1px solid var(--line); }
+.plan-tag-switch { background:#8fd1ab20; color:var(--green); border:1px solid #8fd1ab55; }
+.plan-tag-new { background:#d8c39422; color:var(--gold); border:1px solid #d8c39455; }
+.plan-tag-good { background:#8fd1ab1f; color:var(--green); border:1px solid #8fd1ab55; }
+.plan-tag-warn { background:#efa39c20; color:var(--red); border:1px solid #efa39c55; }
+.exam-dialog.better-mobile .plan-col { gap:12px; }
+.exam-dialog.better-mobile .plan-card { padding:12px; }
+.exam-dialog.better-mobile .plan-summary-node .better-card { width:100%; max-width:240px; }
+.exam-dialog.better-mobile .plan-step { grid-template-columns:56px minmax(0, 1fr) auto; }
+.exam-dialog.better-mobile .plan-step-gains,
+.exam-dialog.better-mobile .plan-step-main { grid-column:1 / -1; }
+.exam-dialog.better-mobile button.plan-stat-chip { min-height:34px; padding:0 12px; }
+.exam-dialog.better-mobile button.plan-locked-chip { min-height:34px; }
 /* 考试推荐 details (ui/exam-detail.js). Entry: the class or ride name is a button with an info glyph tight after
    it; the whole row is its hit area (a pseudo-element, so no row moves). On touch the area grows toward 44px into
    the gaps around the row, never over another row or the 标为已解锁 button. */

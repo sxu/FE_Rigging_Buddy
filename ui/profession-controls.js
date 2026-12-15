@@ -377,8 +377,10 @@ function betterRideLines(kind, rides, id, part3) {
   return rideEntries(rides).map(({ id, name: label, levels }) => `<span class="better-ride" data-ride="${id}">${name(id, label, rideIcon(kind, id ? { id, level: levels[0] } : null))}${id ? `<span class="better-hearts">${[...levels].sort((a, b) => a - b).map(level => `<button type="button" class="better-heart" data-level="${level}" tabindex="-1" aria-label="${label} 友好LV${level}">${heartIcon(level)}</button>`).join('')}</span>` : ''}</span>`).join('');
 }
 // Results with the same stats share one card, listing every class (with its rides) that gives them.
-function betterGroups(choices) {
+function betterGroups(choices, priority = null) {
+  const model = window.RiggingModel;
   const points = outcome => outcome.stats.length + outcome.plus2.length;
+  const hasPriority = Array.isArray(priority) && priority.length > 0;
   const byResult = new Map();
   for (const choice of choices) {
     const key = JSON.stringify([choice.stats, choice.plus2]);
@@ -388,7 +390,8 @@ function betterGroups(choices) {
     classes.get(choice.profession).push(choice.ride);
   }
   return [...byResult.values()].map(result => ({ ...result, classes: [...result.classes].map(([profession, rides]) => ({ profession, rides })) }))
-    .sort((a, b) => points(b) - points(a) || Number(b.happy) - Number(a.happy) || b.classes.length - a.classes.length);
+    .sort((a, b) => (hasPriority ? model.comparePriority(model.priorityVector(b, priority), model.priorityVector(a, priority)) : 0)
+      || points(b) - points(a) || Number(b.happy) - Number(a.happy) || b.classes.length - a.classes.length);
 }
 // A small copy of the level-up page's stat board: same two columns, same lit cells.
 // Against a base (the current row), a stat that grows more is marked up and one that grows less is marked down.
@@ -984,7 +987,7 @@ async function openBetterChoices(anchor) {
   const field = () => app.querySelector(`[data-better="${item.id}"][data-better-index="${index}"]`) || app.querySelector(`[data-character="${item.id}"][data-queue-index="${index}"]`);
   const refocus = () => field()?.focus({ preventScroll: true });
   if (!choices.length) { refocus(); return; }
-  const groups = betterGroups(choices), current = { id: item.id, part3: row.part3 === true, cap: window.RiggingSeed.recommendCap(state, row.part3 === true), marked: Boolean(item.unlockedClasses?.length), unlockedOnly: window.RiggingSeed.recommendUnlockedOnly(state, item), unlocked: name => window.RiggingActions.classUnlocked(item, name), profession: row.profession, ride: row.ride, stats: row.stats, plus2: row.plus2, happy: row.happy === true };
+  const groups = betterGroups(choices, item.statPriority), current = { id: item.id, part3: row.part3 === true, cap: window.RiggingSeed.recommendCap(state, row.part3 === true), marked: Boolean(item.unlockedClasses?.length), unlockedOnly: window.RiggingSeed.recommendUnlockedOnly(state, item), unlocked: name => window.RiggingActions.classUnlocked(item, name), profession: row.profession, ride: row.ride, stats: row.stats, plus2: row.plus2, happy: row.happy === true };
   // The level in the title is written like LEVEL UP on the record page: its font, in gold.
   // 更改兵种 (phones): the card's own class flow, as its class cell would open it without the mark.
   const classAnchor = anchor.dataset.character ? anchor : anchor.closest('[data-character]') || app.querySelector(`[data-character="${item.id}"][data-queue-index="${index}"]`);
@@ -1034,10 +1037,10 @@ async function openExamRecommend(id) {
   examPending.delete(id);
   const button = () => app.querySelector(`[data-exam="${id}"]`);
   if (!stats || page !== 'summary') return;
-  const marks = JSON.stringify(item.unlockedClasses);
+  const marks = JSON.stringify(item.unlockedClasses), priorityBefore = JSON.stringify(item.statPriority), rowsBefore = JSON.stringify(item.seed?.rows);
   await examDialog(item, c, stats);
-  // The marks decide the 兵种范围 switch and, in 已解锁, which hints show.
-  if (JSON.stringify(item.unlockedClasses) !== marks) render();
+  // The marks, stat priorities, or an applied plan all affect the summary timeline and hints.
+  if (JSON.stringify(item.unlockedClasses) !== marks || JSON.stringify(item.statPriority) !== priorityBefore || JSON.stringify(item.seed?.rows) !== rowsBefore) render();
   button()?.focus({ preventScroll: true });
 }
 // Rides as text, like the class box in 其他选择 but nothing to pick. A ride with hearts keeps its name and hearts in
@@ -1220,16 +1223,18 @@ function examDialog(item, c, stats) {
     // The view (考试推荐 | 成长对比) and 成长对比's 基准 and 总量 | 净值: the toolbar's segmented control (routeSwitch) as it is.
     // Its raised block sits on the second option when that input's value is "other"; data-value carries the meaning.
     // Native radios: arrow keys move within a group, and the picker stack's return focus (aria-pressed) never lands here.
-    const SWITCHES = { mode: ['视图', [['exam', '考试推荐'], ['growth', '成长对比']]], basis: ['基准', [['class', '当前职业'], ['forecast', '当前现状']]], show: ['数值', [['total', '总量'], ['net', '净值']]] };
+    const SWITCHES = { mode: ['视图', [['exam', '考试推荐'], ['growth', '成长对比'], ['plan', '成长规划']]], basis: ['基准', [['class', '当前职业'], ['forecast', '当前现状']]], show: ['数值', [['total', '总量'], ['net', '净值']]] };
     const radioName = `exam-${++examDialogCount}`;
     const growthSwitch = (name, extra = '') => {
       const [label, options] = SWITCHES[name], group = `${radioName}-${name}${extra ? `-${extra}` : ''}`;
-      return `<div class="route-segment${extra ? ` ${extra}` : ''}" role="radiogroup" aria-label="${label}" data-switch="${name}">${options.map(([value, text], i) => `<label><input type="radio" name="${group}" value="${i ? 'other' : value}" data-value="${value}"${i ? '' : ' checked'}><span>${text}</span></label>`).join('')}</div>`;
+      const multi = options.length > 2;
+      const cls = `route-segment${multi ? ' exam-mode-segment' : ''}${extra ? ` ${extra}` : ''}`;
+      return `<div class="${cls}" role="radiogroup" aria-label="${label}" data-switch="${name}">${options.map(([value, text], i) => `<label><input type="radio" name="${group}" value="${multi ? value : (i ? 'other' : value)}" data-value="${value}"${i ? '' : ' checked'}><span>${text}</span></label>`).join('')}</div>`;
     };
     let range = counted ? seed.examRange(item, stats) : { from: null, to: null };
     let entries = [];
     const compute = () => {
-      entries = counted ? seed.examEntries(stats, range.from, range.to).entries.map(entry => ({ ...entry, kind: rideKind(entry.profession, item.id, stats.part3), key: encodeURIComponent(`${entry.profession}|${JSON.stringify(entry.rides)}`) })) : [];
+      entries = counted ? seed.examEntries(stats, range.from, range.to, item.statPriority).entries.map(entry => ({ ...entry, kind: rideKind(entry.profession, item.id, stats.part3), key: encodeURIComponent(`${entry.profession}|${JSON.stringify(entry.rides)}`) })) : [];
     };
     compute();
     // The class name opens 兵种详情 (ui/exam-detail.js); 平民 and 贵族 have no exam and stay plain text.
@@ -1272,9 +1277,9 @@ function examDialog(item, c, stats) {
        title bar itself is the switch, as two tabs (sheetTabs). 成长对比 adds its own column and the 添加职业 button, both
        hidden until used. */
     const basisGroup = ranged ? `<div class="growth-basis" hidden><h3 class="better-caption">基准</h3>${growthSwitch('basis')}</div>` : '';
-    const tabs = sheetTabs([{ id: 'exam', full: `${c.name} 的考试推荐`, short: '考试推荐' }, { id: 'growth', full: `${c.name} 的成长对比`, short: '成长对比' }], 'exam');
+    const tabs = sheetTabs([{ id: 'exam', full: `${c.name} 的考试推荐`, short: '考试推荐' }, { id: 'growth', full: `${c.name} 的成长对比`, short: '成长对比' }, { id: 'plan', full: `${c.name} 的成长规划`, short: '成长规划' }], 'exam');
     dialog.classList.add('sheet-tabbed');
-    dialog.innerHTML = `<header class="has-tabs"><h2 id="exam-title">${c.name} 的考试推荐</h2>${growthSwitch('mode', 'exam-mode-head')}${tabs}</header><div class="exam-map"><aside class="exam-side"><div class="exam-filters">${slider}${levelSlider}${basisGroup}</div>${picks}<h3 class="better-caption exam-collapse-caption"><button type="button" class="exam-collapse" aria-expanded="true" aria-controls="exam-locked-list">未解锁${chevron}</button></h3></aside><section class="exam-col exam-locked" id="exam-locked-list"></section><section class="exam-col exam-unlocked"></section><section class="growth-col" aria-label="成长对比" hidden></section></div><footer class="better-actions"><button type="button" data-growth-add hidden>添加职业</button><button data-dismiss>关闭</button></footer>`;
+    dialog.innerHTML = `<header class="has-tabs"><h2 id="exam-title">${c.name} 的考试推荐</h2>${growthSwitch('mode', 'exam-mode-head')}${tabs}</header><div class="exam-map"><aside class="exam-side"><div class="exam-filters">${slider}${levelSlider}${basisGroup}</div>${picks}<h3 class="better-caption exam-collapse-caption"><button type="button" class="exam-collapse" aria-expanded="true" aria-controls="exam-locked-list">未解锁${chevron}</button></h3></aside><section class="exam-col exam-locked" id="exam-locked-list"></section><section class="exam-col exam-unlocked"></section><section class="growth-col" aria-label="成长对比" hidden></section><section class="plan-col" aria-label="成长规划" hidden></section></div><footer class="better-actions"><button type="button" data-growth-add hidden>添加职业</button><button type="button" class="primary" data-plan-apply hidden>应用到预测</button><button type="button" data-plan-undo hidden>撤销应用</button><button data-dismiss>关闭</button></footer>`;
     const track = dialog.querySelector('.tier-slider');
     const filter = () => {
       for (const box of dialog.querySelectorAll('.exam-node')) box.hidden = Number(box.dataset.tier) > cap;
@@ -1299,6 +1304,7 @@ function examDialog(item, c, stats) {
       }
       if (pickValue('tier')) pickValue('tier').innerHTML = tierPickValue(cap);
       if (animate) examAnimate(dialog, filter); else filter();
+      planner?.onTierCapChange();
     };
     // Shows a range on the slider without counting it yet (while a thumb is dragged).
     const levels = dialog.querySelector('.exam-levels');
@@ -1323,6 +1329,7 @@ function examDialog(item, c, stats) {
       range = { ...next };
       actions.setExamRange(item, range, stats);
       if (growth.active()) examAnimate(dialog, () => { compute(); draw(); growth.draw(); }, growth.col);
+      else if (planner?.active()) { compute(); draw(); planner.refresh(); }
       else examAnimate(dialog, () => { compute(); draw(); });
     };
     if (track) wireTierSlider(track, highest, () => cap, setCap);
@@ -1372,6 +1379,7 @@ function examDialog(item, c, stats) {
     const toggleUnlock = name => {
       actions.setClassUnlocked(item, name, !actions.classUnlocked(item, name));
       examAnimate(dialog, draw);
+      planner?.onUnlocksChanged();
       dialog.querySelector(`[data-unlock="${CSS.escape(name)}"]`)?.focus({ preventScroll: true });
     };
     const details = examDetails({ dialog, stack, unlocked: name => actions.classUnlocked(item, name), toggleUnlock });
@@ -1398,6 +1406,7 @@ function examDialog(item, c, stats) {
       collapseAnimations.add(animation);
       return animation.finished;
     };
+    let planner = null;
     /* 成长对比: the total each stat would grow over the chosen levels if the person stayed in one class, against a
        基准. 当前职业 is one class, ride and friendship LV on every counted level (first the next level's); 当前现状 is the
        forecast as it stands, offered only when a level in the range has another class or ride than the next level.
@@ -1414,7 +1423,7 @@ function examDialog(item, c, stats) {
         return cache.get(keyOf(option));
       };
       let mode = 'exam', basisKind = 'class', basis = null, picks = null, offered = false, show = 'total';
-      const scrolls = { exam: 0, growth: 0 };
+      const scrolls = { exam: 0, growth: 0, plan: 0 };
       const sum = list => list.reduce((a, b) => a + b, 0);
       const kindOf = name => rideKind(name, item.id, part3);
       const rideOf = (name, kind = kindOf(name)) => kind ? rememberedRide(item.id, kind, undefined, part3) : null;
@@ -1533,27 +1542,43 @@ function examDialog(item, c, stats) {
         details.close();
         stopCollapseAnimation();
         scrolls[mode] = map.scrollTop;
+        const wasPlan = mode === 'plan';
         mode = next;
-        const on = mode === 'growth';
-        if (on && !picks) {
+        const onGrowth = mode === 'growth', onPlan = mode === 'plan';
+        if (onGrowth && !picks) {
           // The first visit in this open: the next level's class and ride, against the classes marked 已解锁 (with the
           // ride last used for their mount).
           basis = first ? { profession: first.profession, ride: first.ride } : null;
           picks = (item.unlockedClasses || []).filter(name => name !== basis?.profession && actions.classAllowed(state, item.id, name, part3)).map(name => ({ profession: name, ride: rideOf(name) }));
         }
+        const shown = onGrowth ? [col] : onPlan ? [dialog.querySelector('.plan-col')] : [...dialog.querySelectorAll('.exam-col')];
         switchSheetView(dialog, () => {
-          dialog.classList.toggle('growth-mode', on);
-          dialog.querySelector('#exam-title').textContent = `${c.name} 的${on ? '成长对比' : '考试推荐'}`;
+          dialog.classList.toggle('growth-mode', onGrowth);
+          dialog.classList.toggle('plan-mode', onPlan);
+          dialog.classList.toggle('plan-has-locked', onPlan && Boolean(planner?.includeLocked()));
+          const titles = { exam: '考试推荐', growth: '成长对比', plan: '成长规划' };
+          dialog.querySelector('#exam-title').textContent = `${c.name} 的${titles[mode]}`;
           setSwitch('mode', mode);
           selectSheetTab(dialog, mode);
-          col.hidden = !on; addButton.hidden = !on || !counted;
-          if (on) draw();
-          else { col.innerHTML = ''; dialog.querySelectorAll('.growth-basis, .growth-basis-pick').forEach(box => { box.hidden = true; }); }
+          col.hidden = !onGrowth; addButton.hidden = !onGrowth || !counted;
+          if (onGrowth) {
+            if (wasPlan) planner?.leave();
+            draw();
+          } else if (onPlan) {
+            col.innerHTML = '';
+            dialog.querySelectorAll('.growth-basis, .growth-basis-pick').forEach(box => { box.hidden = true; });
+            planner?.enter();
+          } else {
+            if (wasPlan) planner?.leave();
+            col.innerHTML = '';
+            dialog.querySelectorAll('.growth-basis, .growth-basis-pick').forEach(box => { box.hidden = true; });
+          }
           map.scrollTop = scrolls[mode];
           syncCaptionTop();
-        }, on ? [col] : [...dialog.querySelectorAll('.exam-col')]);
+        }, shown);
       };
       dialog.addEventListener('change', e => {
+        if (planner?.change(e)) return;
         const name = e.target.closest('[data-switch]')?.dataset.switch, value = e.target.dataset.value;
         if (name === 'mode') setMode(value);
         else if (name === 'basis' && value !== basisKind) { basisKind = value; redraw(); }
@@ -1589,7 +1614,29 @@ function examDialog(item, c, stats) {
       };
       return { col, draw, click, active: () => mode === 'growth' };
     })();
+    planner = typeof createOptimizerPanel === 'function' ? createOptimizerPanel({
+      dialog,
+      col: dialog.querySelector('.plan-col'),
+      applyButton: dialog.querySelector('[data-plan-apply]'),
+      undoButton: dialog.querySelector('[data-plan-undo]'),
+      item,
+      c,
+      stats,
+      stack,
+      getRange: () => range,
+      getCap: () => cap,
+      level,
+      icon,
+      onPriorityChanged: () => { compute(); draw(); },
+      onUnlocksChanged: () => { draw(); },
+      onLockedToggle: on => {
+        dialog.classList.toggle('plan-has-locked', planner.active() && on);
+        syncCaptionTop();
+      },
+      onPlanApplied: () => {},
+    }) : null;
     dialog.addEventListener('click', e => {
+      if (planner?.click(e)) return;
       if (growth.click(e)) return;
       const collapse = e.target.closest('.exam-collapse');
       if (collapse) {
@@ -1641,8 +1688,8 @@ function examDialog(item, c, stats) {
     let captionFrame = 0, captionPush = null;
     const pushCaption = () => {
       captionFrame = 0;
-      // 成长对比 hides both lists, so nothing pushes the header's last row.
-      if (!dialog.classList.contains('better-mobile') || growth.active()) {
+      // 成长对比 and 成长规划 hide both exam lists, so nothing pushes the header's last row.
+      if (!dialog.classList.contains('better-mobile') || growth.active() || planner?.active()) {
         map.style.removeProperty('--exam-caption-shift');
         captionPush = null;
         return;

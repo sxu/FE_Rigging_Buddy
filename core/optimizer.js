@@ -1,0 +1,556 @@
+/* Multi-step class-switch & exam-skip growth optimizer (成长规划). No DOM.
+   Given a character's recovered seed, stat priority tiers, unlocked classes, and skip budget,
+   finds an optimal sequence of class switches and exam skips over a target level range. */
+window.RiggingOptimizer = (() => {
+  const model = window.RiggingModel;
+  const actions = window.RiggingActions;
+  const seed = window.RiggingSeed;
+  const UNCAPPED = 32767;
+  const MAX_SKIPS_LIMIT = 15;
+  const BEAM_WIDTH = 96;
+
+  function rideForClass(state, itemId, profession, part3) {
+    const kind = actions.rideKind(state, profession, itemId, part3);
+    if (!kind) return null;
+    const stored = actions.storedRide(state, itemId, kind);
+    return actions.usableRide(state, stored, kind, itemId, part3);
+  }
+
+  /* Candidate classes for a character over the planned range.
+     Unlocked pool: already-unlocked classes (base class always included) + current starting class.
+     Locked pool: game-allowed non-unlocked classes up to tierCap (and filtered by lockedPool if given). */
+  function candidateClasses(state, item, c, stats, range, { tierCap = 5, includeLocked = false, lockedPool = null } = {}) {
+    const slice = stats.levels.filter(entry => entry.level >= range.from && entry.level <= range.to);
+    if (!slice.length) return { unlocked: [], locked: [], allLocked: [] };
+    const anyPart3 = slice.some(entry => entry.row.part3 === true);
+    const startProfession = slice[0].row.profession;
+    const unlockedSet = new Set();
+    const unlocked = [];
+    const allLocked = [];
+    for (const name of window.PROFESSIONS.names) {
+      if (!actions.classAllowed(state, item.id, name, anyPart3)) continue;
+      if (actions.classUnlocked(item, name) || name === startProfession) {
+        unlockedSet.add(name);
+        unlocked.push(name);
+      } else if (seed.classTier(name) <= tierCap) {
+        allLocked.push(name);
+      }
+    }
+    if (!unlocked.length && startProfession) {
+      unlockedSet.add(startProfession);
+      unlocked.push(startProfession);
+    }
+    const filter = lockedPool instanceof Set ? lockedPool : Array.isArray(lockedPool) ? new Set(lockedPool) : null;
+    const locked = includeLocked ? allLocked.filter(name => !filter || filter.has(name)) : [];
+    return { unlocked, locked, allLocked };
+  }
+
+  function addVec(a, b) {
+    const out = new Array(a.length);
+    for (let i = 0; i < a.length; i++) out[i] = a[i] + b[i];
+    return out;
+  }
+
+  function compareState(a, b) {
+    const cmp = model.comparePriority(a.vec, b.vec);
+    if (cmp !== 0) return cmp;
+    if (a.skips !== b.skips) return b.skips - a.skips;
+    return b.switches - a.switches;
+  }
+
+  function totalPoints(gains) {
+    let sum = 0;
+    for (let i = 0; i < gains.length; i++) sum += gains[i];
+    return sum;
+  }
+
+  /* Post-pass: assign each newly unlocked locked class to an unassigned skip step strictly before
+     its first use. Because the DP enforces |S| <= k at every level-up, processing classes in order
+     of first use is guaranteed to succeed (Hall's theorem). Normal exams pick the lowest examMinimum
+     skip; 100%-only exams pick the highest examMinimum skip so low-rate steps remain for normal exams. */
+  function assignUnlockSkips(steps, state, itemId) {
+    const firstUse = new Map();
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      if (step.type === 'level' && step.isLocked && !firstUse.has(step.profession)) {
+        firstUse.set(step.profession, { index: i, profession: step.profession, part3: step.part3 });
+      }
+    }
+    const unlocks = [...firstUse.values()].sort((a, b) => a.index - b.index);
+    const usedSkips = new Set();
+    const details = window.EXAM_DETAILS?.classes || {};
+    for (const target of unlocks) {
+      const only100 = Boolean(details[target.profession]?.o);
+      let chosen = -1;
+      for (let i = 0; i < target.index; i++) {
+        if (steps[i].type !== 'skip' || usedSkips.has(i)) continue;
+        if (chosen < 0) { chosen = i; continue; }
+        const curr = steps[i].examMinimum, best = steps[chosen].examMinimum;
+        if (only100 ? (curr > best || (curr === best && i > chosen)) : (curr < best || (curr === best && i > chosen))) {
+          chosen = i;
+        }
+      }
+      if (chosen >= 0) {
+        usedSkips.add(chosen);
+        steps[chosen].unlockProfession = target.profession;
+        steps[chosen].unlockRide = rideForClass(state, itemId, target.profession, steps[chosen].part3);
+        steps[chosen].examOnly100 = only100;
+      }
+    }
+  }
+
+  async function optimize({ state, item, c, stats, range, maxSkips = 3, includeLocked = false, lockedPool = null, tierCap = 5, onProgress = null }) {
+    if (!seed.ready() || !item?.seed || !stats?.levels?.length) return null;
+    const internals = seed.internals;
+    const personId = internals.personId(c);
+    if (!personId) return null;
+    const person = internals.game.persons[personId];
+    const slice = stats.levels.filter(entry => entry.level >= range.from && entry.level <= range.to);
+    if (!slice.length) return null;
+
+    const L = slice.length;
+    const K = Math.max(0, Math.min(MAX_SKIPS_LIMIT, Math.floor(Number(maxSkips) || 0)));
+    const priority = item.statPriority;
+    const { count: vecLen } = model.priorityTierMap(priority);
+    const zeroVec = new Array(vecLen).fill(0);
+
+    // Baseline: current forecast over [range.from, range.to].
+    const baselineTotals = model.stats.map(() => 0);
+    for (const entry of slice) entry.row.gains.forEach((v, i) => { baselineTotals[i] += v; });
+    const baselineVec = model.priorityVector(baselineTotals, priority);
+
+    const startEntry = slice[0];
+    const startQueueIndex = startEntry.queueIndex;
+    const baseLevel = startEntry.row.level;
+    const startProfession = startEntry.row.profession;
+
+    const { unlocked, locked } = candidateClasses(state, item, c, stats, range, { tierCap, includeLocked, lockedPool });
+    if (!unlocked.length) return null;
+
+    // Precompute consecutive RNG seeds and minimum exam pass rates for L + K steps.
+    const totalSteps = L + K;
+    const seeds = new Array(totalSteps);
+    const examMins = new Array(totalSteps);
+    let curSeed = startEntry.row.seed;
+    for (let t = 0; t < totalSteps; t++) {
+      seeds[t] = curSeed;
+      examMins[t] = internals.simulateExam(curSeed, 100).minimumProbability;
+      curSeed = internals.advance(curSeed);
+    }
+
+    // Precompute level-up gains and priority vectors for every candidate class at every (l, k).
+    const allNames = [...unlocked, ...locked];
+    const unlockedCount = unlocked.length;
+    const rawC = allNames.length;
+    const classMeta = allNames.map((name, idx) => ({
+      name,
+      isLocked: idx >= unlockedCount,
+      jobId: internals.jobOf(name),
+    }));
+
+    // sim[cls][l][k] = { gains, stats, plus2, ride, pvec } or null if class disallowed at level l.
+    const sim = Array.from({ length: rawC }, () => Array.from({ length: L }, () => new Array(K + 1).fill(null)));
+    const room = new Array(9).fill(UNCAPPED);
+    let lastYield = Date.now();
+    for (let ci = 0; ci < rawC; ci++) {
+      const meta = classMeta[ci];
+      if (!meta.jobId) continue;
+      for (let l = 0; l < L; l++) {
+        const part3 = slice[l].row.part3 === true;
+        if (!actions.classAllowed(state, item.id, meta.name, part3)) continue;
+        const ride = rideForClass(state, item.id, meta.name, part3);
+        const { growth, guarantee } = internals.computeGrowth(state, item.id, { person, jobId: meta.jobId, level: baseLevel + l, part3, ride });
+        const event = { kind: 'level', growth, guarantee, room, advanceBefore: 0 };
+        for (let k = 0; k <= K; k++) {
+          const result = internals.simulateLevel(seeds[l + k], event);
+          const raised = internals.statsOf(result.gains);
+          const gains = model.stats.map(stat => raised.plus2.includes(stat) ? 2 : raised.stats.includes(stat) ? 1 : 0);
+          sim[ci][l][k] = { gains, stats: raised.stats, plus2: raised.plus2, ride, pvec: model.priorityVector(gains, priority) };
+        }
+      }
+      if (Date.now() - lastYield > 14) {
+        onProgress?.({ ratio: 0.4 * ((ci + 1) / rawC) });
+        await new Promise(resolve => setTimeout(resolve));
+        lastYield = Date.now();
+      }
+    }
+
+    // Lossless dominance pruning: drop any locked class that a single unlocked class beats or ties at every (l, k).
+    const activeLockedIndices = [];
+    for (let ci = unlockedCount; ci < rawC; ci++) {
+      let dominated = false;
+      for (let ui = 0; ui < unlockedCount; ui++) {
+        let coversAll = true;
+        for (let l = 0; l < L && coversAll; l++) {
+          for (let k = 0; k <= K; k++) {
+            const lockedCell = sim[ci][l][k];
+            if (!lockedCell) continue;
+            const unlockedCell = sim[ui][l][k];
+            if (!unlockedCell || model.comparePriority(unlockedCell.pvec, lockedCell.pvec) < 0) {
+              coversAll = false;
+              break;
+            }
+          }
+        }
+        if (coversAll) { dominated = true; break; }
+      }
+      if (!dominated) activeLockedIndices.push(ci);
+    }
+
+    const startClassIdx = Math.max(0, unlocked.indexOf(startProfession));
+    let bestTerminal = null;
+
+    if (!activeLockedIndices.length || K === 0) {
+      // Exact O(L * K * |U|) DP for unlocked-only mode.
+      const U = unlockedCount;
+      // dp[l][k][cls] = { vec, skips, switches, cls, prev, action }
+      const dp = Array.from({ length: L + 1 }, () => Array.from({ length: K + 1 }, () => new Array(U).fill(null)));
+      dp[0][0][startClassIdx] = { vec: zeroVec, skips: 0, switches: 0, cls: startClassIdx, prev: null, action: null };
+
+      for (let l = 0; l <= L; l++) {
+        for (let k = 0; k <= K; k++) {
+          const row = dp[l][k];
+          // Skip transition from (l, k) -> (l, k+1) (only before completing all L levels).
+          if (l < L && k < K) {
+            const nextSkipRow = dp[l][k + 1];
+            for (let ci = 0; ci < U; ci++) {
+              const cur = row[ci];
+              if (!cur) continue;
+              const cand = { vec: cur.vec, skips: k + 1, switches: cur.switches, cls: ci, prev: cur, action: { type: 'skip', l, k } };
+              if (!nextSkipRow[ci] || compareState(cand, nextSkipRow[ci]) > 0) nextSkipRow[ci] = cand;
+            }
+          }
+          if (l >= L) continue;
+          // Find best and second-best predecessor class at (l, k) for O(1) class transitions.
+          let best1 = null, best2 = null;
+          for (let ci = 0; ci < U; ci++) {
+            const cur = row[ci];
+            if (!cur) continue;
+            if (!best1 || compareState(cur, best1) > 0) { best2 = best1; best1 = cur; }
+            else if (!best2 || compareState(cur, best2) > 0) { best2 = cur; }
+          }
+          if (!best1) continue;
+          const nextLevelRow = dp[l + 1][k];
+          for (let ci = 0; ci < U; ci++) {
+            const cell = sim[ci][l][k];
+            if (!cell) continue;
+            const samePred = row[ci];
+            const diffPred = best1.cls === ci ? best2 : best1;
+            let chosen = null;
+            if (samePred) {
+              chosen = { vec: addVec(samePred.vec, cell.pvec), skips: k, switches: samePred.switches, cls: ci, prev: samePred, action: { type: 'level', l, k, cls: ci } };
+            }
+            if (diffPred) {
+              const cand = { vec: addVec(diffPred.vec, cell.pvec), skips: k, switches: diffPred.switches + 1, cls: ci, prev: diffPred, action: { type: 'level', l, k, cls: ci } };
+              if (!chosen || compareState(cand, chosen) > 0) chosen = cand;
+            }
+            if (chosen && (!nextLevelRow[ci] || compareState(chosen, nextLevelRow[ci]) > 0)) {
+              nextLevelRow[ci] = chosen;
+            }
+          }
+        }
+      }
+      for (let k = 0; k <= K; k++) {
+        for (let ci = 0; ci < U; ci++) {
+          const cur = dp[L][k][ci];
+          if (cur && (!bestTerminal || compareState(cur, bestTerminal) > 0)) bestTerminal = cur;
+        }
+      }
+    } else {
+      // Hall's-theorem Unlock-Slot DP for include-locked mode.
+      // State at (l, k): Map<unlockKey, { unlockArr, unlockSet, best, byClass: Map<cls, node> }>
+      const layers = Array.from({ length: L + 1 }, () => Array.from({ length: K + 1 }, () => new Map()));
+      const insertState = (map, unlockKey, unlockArr, node) => {
+        let bucket = map.get(unlockKey);
+        if (!bucket) {
+          bucket = { unlockKey, unlockArr, best: node, byClass: new Map([[node.cls, node]]) };
+          map.set(unlockKey, bucket);
+          return;
+        }
+        const existing = bucket.byClass.get(node.cls);
+        if (!existing || compareState(node, existing) > 0) {
+          bucket.byClass.set(node.cls, node);
+          if (compareState(node, bucket.best) > 0) bucket.best = node;
+        }
+      };
+
+      const pruneLayer = map => {
+        if (map.size <= BEAM_WIDTH) return;
+        // Keep the top buckets overall, while reserving at least a few slots for each unlock count |S|
+        // so states with more remaining unlock capacity aren't prematurely evicted.
+        const buckets = [...map.values()].sort((a, b) => compareState(b.best, a.best));
+        const kept = new Map();
+        const bySize = new Map();
+        for (const bucket of buckets) {
+          const sz = bucket.unlockArr.length;
+          const count = bySize.get(sz) || 0;
+          if (count < 8) {
+            kept.set(bucket.unlockKey, bucket);
+            bySize.set(sz, count + 1);
+          }
+        }
+        for (const bucket of buckets) {
+          if (kept.size >= BEAM_WIDTH) break;
+          if (!kept.has(bucket.unlockKey)) kept.set(bucket.unlockKey, bucket);
+        }
+        map.clear();
+        for (const [k, v] of kept) map.set(k, v);
+      };
+
+      const keyWith = (arr, added) => {
+        const next = [];
+        let inserted = false;
+        for (let i = 0; i < arr.length; i++) {
+          if (!inserted && added < arr[i]) { next.push(added); inserted = true; }
+          next.push(arr[i]);
+        }
+        if (!inserted) next.push(added);
+        return { arr: next, key: next.join(',') };
+      };
+
+      const rootNode = { vec: zeroVec, skips: 0, switches: 0, cls: startClassIdx, prev: null, action: null };
+      insertState(layers[0][0], '', [], rootNode);
+
+      const U = unlockedCount;
+      for (let l = 0; l <= L; l++) {
+        for (let k = 0; k <= K; k++) {
+          const map = layers[l][k];
+          if (!map.size) continue;
+          pruneLayer(map);
+          for (const bucket of map.values()) {
+            const { unlockKey, unlockArr, best, byClass } = bucket;
+            // Only keep class states within 1 switch of bucket.best's score (others can never beat best).
+            const liveNodes = [];
+            for (const node of byClass.values()) {
+              if (model.comparePriority(node.vec, best.vec) === 0 && node.switches <= best.switches + 1) {
+                liveNodes.push(node);
+              }
+            }
+            if (!liveNodes.length) liveNodes.push(best);
+
+            // Skip transition (l, k) -> (l, k+1)
+            if (l < L && k < K) {
+              const skipMap = layers[l][k + 1];
+              for (const node of liveNodes) {
+                insertState(skipMap, unlockKey, unlockArr, {
+                  vec: node.vec, skips: k + 1, switches: node.switches, cls: node.cls,
+                  prev: node, action: { type: 'skip', l, k }
+                });
+              }
+            }
+            if (l >= L) continue;
+
+            // Find best1 and best2 among liveNodes for O(1) free-class transition.
+            let best1 = null, best2 = null;
+            for (const node of liveNodes) {
+              if (!best1 || compareState(node, best1) > 0) { best2 = best1; best1 = node; }
+              else if (!best2 || compareState(node, best2) > 0) { best2 = node; }
+            }
+            const nextLevelMap = layers[l + 1][k];
+            const tryFreeClass = ci => {
+              const cell = sim[ci][l][k];
+              if (!cell) return;
+              const samePred = byClass.get(ci);
+              const diffPred = best1.cls === ci ? best2 : best1;
+              let chosen = null;
+              if (samePred && model.comparePriority(samePred.vec, best.vec) === 0) {
+                chosen = { vec: addVec(samePred.vec, cell.pvec), skips: k, switches: samePred.switches, cls: ci, prev: samePred, action: { type: 'level', l, k, cls: ci } };
+              }
+              if (diffPred) {
+                const cand = { vec: addVec(diffPred.vec, cell.pvec), skips: k, switches: diffPred.switches + 1, cls: ci, prev: diffPred, action: { type: 'level', l, k, cls: ci } };
+                if (!chosen || compareState(cand, chosen) > 0) chosen = cand;
+              }
+              if (chosen) insertState(nextLevelMap, unlockKey, unlockArr, chosen);
+            };
+
+            // Unlocked classes + already-unlocked-in-plan locked classes.
+            for (let ci = 0; ci < U; ci++) tryFreeClass(ci);
+            for (let i = 0; i < unlockArr.length; i++) tryFreeClass(unlockArr[i]);
+
+            // New locked classes (allowed whenever |S| < k, i.e., an earlier unassigned skip exists).
+            if (unlockArr.length < k) {
+              for (let i = 0; i < activeLockedIndices.length; i++) {
+                const ci = activeLockedIndices[i];
+                if (unlockArr.includes(ci)) continue;
+                const cell = sim[ci][l][k];
+                if (!cell) continue;
+                const { arr: nextArr, key: nextKey } = keyWith(unlockArr, ci);
+                const cand = {
+                  vec: addVec(best1.vec, cell.pvec), skips: k, switches: best1.switches + 1, cls: ci,
+                  prev: best1, action: { type: 'level', l, k, cls: ci }
+                };
+                insertState(nextLevelMap, nextKey, nextArr, cand);
+              }
+            }
+          }
+          if (Date.now() - lastYield > 14) {
+            onProgress?.({ ratio: 0.4 + 0.6 * ((l * (K + 1) + k + 1) / ((L + 1) * (K + 1))) });
+            await new Promise(resolve => setTimeout(resolve));
+            lastYield = Date.now();
+          }
+        }
+      }
+      for (let k = 0; k <= K; k++) {
+        for (const bucket of layers[L][k].values()) {
+          if (!bestTerminal || compareState(bucket.best, bestTerminal) > 0) bestTerminal = bucket.best;
+        }
+      }
+    }
+
+    if (!bestTerminal) return null;
+
+    // Reconstruct path from terminal node back to root.
+    const rawActions = [];
+    for (let node = bestTerminal; node && node.action; node = node.prev) rawActions.push(node.action);
+    rawActions.reverse();
+
+    const steps = [];
+    const totals = model.stats.map(() => 0);
+    let prevProf = startProfession;
+    for (let i = 0; i < rawActions.length; i++) {
+      const act = rawActions[i];
+      const seedIdx = act.l + act.k;
+      const queueIndex = startQueueIndex + i;
+      const level = baseLevel + act.l;
+      const displayLevel = level + 1;
+      const part3 = slice[act.l].row.part3 === true;
+      if (act.type === 'skip') {
+        steps.push({
+          type: 'skip',
+          queueIndex,
+          seedIndex: seedIdx,
+          seed: seeds[seedIdx],
+          level,
+          displayLevel,
+          part3,
+          examMinimum: examMins[seedIdx],
+          unlockProfession: null,
+          unlockRide: null,
+          examOnly100: false,
+        });
+      } else {
+        const meta = classMeta[act.cls];
+        const cell = sim[act.cls][act.l][act.k];
+        cell.gains.forEach((v, idx) => { totals[idx] += v; });
+        const isSwitch = meta.name !== prevProf;
+        steps.push({
+          type: 'level',
+          queueIndex,
+          seedIndex: seedIdx,
+          seed: seeds[seedIdx],
+          level,
+          displayLevel,
+          part3,
+          profession: meta.name,
+          ride: cell.ride,
+          gains: cell.gains,
+          stats: cell.stats,
+          plus2: cell.plus2,
+          isSwitch,
+          isLocked: meta.isLocked,
+        });
+        prevProf = meta.name;
+      }
+    }
+
+    assignUnlockSkips(steps, state, item.id);
+    const unlockedInPlan = steps.filter(s => s.type === 'skip' && s.unlockProfession).map(s => s.unlockProfession);
+    const diff = totals.map((v, i) => v - baselineTotals[i]);
+    return {
+      startQueueIndex,
+      baselineEndQueueIndex: slice.at(-1).queueIndex,
+      range: { from: range.from, to: range.to },
+      levels: L,
+      skipsUsed: bestTerminal.skips,
+      switches: bestTerminal.switches,
+      unlockedInPlan,
+      steps,
+      totals,
+      totalPoints: totalPoints(totals),
+      priorityVec: bestTerminal.vec,
+      baselineTotals,
+      baselinePoints: totalPoints(baselineTotals),
+      baselineVec,
+      diff,
+      deltaPoints: totalPoints(totals) - totalPoints(baselineTotals),
+      improves: model.comparePriority(bestTerminal.vec, baselineVec) > 0,
+    };
+  }
+
+  /* Apply a computed plan to item.seed.rows starting at plan.startQueueIndex.
+     Returns a deep snapshot of the previous item.seed.rows so the caller can undo cleanly. */
+  function applyPlanToForecast(state, item, c, plan) {
+    if (!item?.seed || !plan?.steps?.length) return null;
+    const internals = seed.internals;
+    const snapshot = model.copy(item.seed.rows || {});
+    const start = plan.startQueueIndex;
+    const end = start + plan.steps.length - 1;
+    const clearEnd = Math.max(end, plan.baselineEndQueueIndex ?? end);
+
+    // Revert any old skip-unlock ownership inside the overwritten span.
+    for (let idx = start; idx <= clearEnd; idx++) {
+      const old = item.seed.rows?.[idx];
+      if (old) actions.revertSkipUnlock(item, old);
+    }
+
+    for (let i = 0; i < plan.steps.length; i++) {
+      const step = plan.steps[i];
+      const idx = start + i;
+      const saved = internals.savedRow(item, idx);
+      delete saved.status;
+      delete saved.part3;
+      delete saved.profession;
+      delete saved.ride;
+      delete saved.handDrawnMark;
+      delete saved.happy;
+      if (step.type === 'skip') {
+        saved.status = 'skipped';
+        saved.part3 = step.part3;
+        if (step.unlockProfession) {
+          saved.profession = step.unlockProfession;
+          saved.ride = step.unlockRide ? { ...step.unlockRide } : null;
+          saved.handDrawnMark = true;
+        }
+      } else {
+        saved.profession = step.profession;
+        saved.ride = step.ride ? { ...step.ride } : null;
+      }
+    }
+    // Clear any leftover skips from the replaced span if the new plan used fewer skips.
+    for (let idx = end + 1; idx <= clearEnd; idx++) {
+      const saved = item.seed.rows?.[idx];
+      if (!saved) continue;
+      if (saved.status === 'skipped') { delete saved.status; delete saved.part3; delete saved.handDrawnMark; }
+      internals.prune(item, idx);
+    }
+
+    // Prune redundant inherited profession/ride overrides inside [start, end], matching seed.applyFound.
+    const signature = () => JSON.stringify(seed.queueRows(state, item, c, 0, clearEnd + 2).map(row => [row.profession, row.storedRide, row.part3, row.status]));
+    const wanted = signature();
+    for (let idx = start; idx <= end; idx++) {
+      const saved = item.seed.rows?.[idx];
+      if (!saved) continue;
+      for (const keys of [['profession', 'ride'], ['ride'], ['profession']]) {
+        if (!keys.every(key => Object.hasOwn(saved, key))) continue;
+        const taken = keys.map(key => [key, saved[key]]);
+        keys.forEach(key => delete saved[key]);
+        if (signature() === wanted) break;
+        taken.forEach(([key, value]) => { saved[key] = value; });
+      }
+      internals.prune(item, idx);
+    }
+    return snapshot;
+  }
+
+  function restoreForecastSnapshot(item, snapshot) {
+    if (!item?.seed || !snapshot) return false;
+    // Revert any skip-unlock ownership introduced after snapshot.
+    for (const row of Object.values(item.seed.rows || {})) actions.revertSkipUnlock(item, row);
+    const copy = model.copy(snapshot);
+    if (Object.keys(copy).length) item.seed.rows = copy;
+    else delete item.seed.rows;
+    return true;
+  }
+
+  return { MAX_SKIPS_LIMIT, candidateClasses, optimize, applyPlanToForecast, restoreForecastSnapshot };
+})();
